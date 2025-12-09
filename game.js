@@ -154,6 +154,9 @@ class MinecraftGame {
             this.setupCraftingSystem();
             console.log('✅ 合成系统设置完成');
 
+            this.initPerformanceMonitor();
+            console.log('✅ 性能监控初始化完成');
+
             this.loadSaveData();
             console.log('✅ 存档数据加载完成');
 
@@ -270,7 +273,12 @@ class MinecraftGame {
 
     createWorld() {
         this.world = new WorldGenerator(this.scene);
-        this.world.generateTerrain(100, 100); // 扩大到100x100的地图
+        this.world = new WorldGenerator(this.scene);
+        console.log('🌍 开始生成地形...');
+        this.world.generateTerrain(100, 100);
+        console.log('🌍 地形生成完成，开始 Finalize...');
+        this.world.finalizeGeneration(); // 提交批量生成的方块
+        console.log('🌍 Finalize 完成');
 
         // 注释掉怪物生成 - 已禁用
         // this.spawnMonsters();
@@ -744,25 +752,45 @@ class MinecraftGame {
             this.velocity.z = 0;
         }
 
-        // Y轴碰撞检测（垂直移动）
+        // Y轴碰撞检测（垂直移动）- 修复穿透问题
+        // 限制最大下落速度，防止穿透方块 (每帧最多下落0.4格)
+        const maxFallPerFrame = 0.4;
+        let yMovement = movement.y;
+        if (yMovement < -maxFallPerFrame) {
+            yMovement = -maxFallPerFrame;
+        }
+
         const newPositionY = this.playerPosition.clone();
-        newPositionY.y += movement.y;
+        newPositionY.y += yMovement;
 
         if (this.velocity.y < 0) { // 下落
+            // 先检查新位置是否碰撞
             if (this.checkGroundCollision(newPositionY)) {
-                // 找到地面的精确位置
+                // 找到地面的精确位置并吸附
                 const groundY = this.findGroundLevel(this.playerPosition.x, this.playerPosition.z);
-                this.playerPosition.y = groundY + this.playerHeight / 2;
+                const targetY = groundY + this.playerHeight / 2;
+
+                // 确保玩家不会陷入地面
+                if (this.playerPosition.y > targetY - 0.1) {
+                    this.playerPosition.y = targetY;
+                }
+
                 this.velocity.y = 0;
                 this.onGround = true;
-
-                // 着陆声音效果
-                if (movement.y < -2) {
-                    this.playFootstepSound();
-                }
             } else {
-                this.playerPosition.y = newPositionY.y;
-                this.onGround = false;
+                // 额外检查：玩家是否已经低于应有的地面高度（防止穿透后持续下落）
+                const groundY = this.findGroundLevel(this.playerPosition.x, this.playerPosition.z);
+                const expectedY = groundY + this.playerHeight / 2;
+
+                if (newPositionY.y < expectedY && groundY > 0) {
+                    // 已经穿透了地面，强制拉回
+                    this.playerPosition.y = expectedY;
+                    this.velocity.y = 0;
+                    this.onGround = true;
+                } else {
+                    this.playerPosition.y = newPositionY.y;
+                    this.onGround = false;
+                }
             }
         } else if (this.velocity.y > 0) { // 上升
             if (this.checkCeilingCollision(newPositionY)) {
@@ -772,10 +800,21 @@ class MinecraftGame {
                 this.onGround = false;
             }
         } else {
-            // 检查是否还在地面上
+            // 静止时检查是否还在地面上
             const testPos = this.playerPosition.clone();
             testPos.y -= 0.1;
             this.onGround = this.checkGroundCollision(testPos);
+
+            // 如果不在地面上，开始下落
+            if (!this.onGround) {
+                // 检查是否应该站在地面上
+                const groundY = this.findGroundLevel(this.playerPosition.x, this.playerPosition.z);
+                const expectedY = groundY + this.playerHeight / 2;
+                if (Math.abs(this.playerPosition.y - expectedY) < 0.5) {
+                    this.playerPosition.y = expectedY;
+                    this.onGround = true;
+                }
+            }
         }
 
         // 更新摄像头位置和旋转
@@ -984,19 +1023,31 @@ class MinecraftGame {
         // 设置射线从摄像头中心发出
         this.raycaster.setFromCamera(new THREE.Vector2(0, 0), this.camera);
 
-        // 检测交集
-        const intersects = this.raycaster.intersectObjects(this.world.blocks);
+        // 检测所有场景对象（过滤出方块）
+        const intersects = this.raycaster.intersectObjects(this.scene.children);
 
-        if (intersects.length > 0) {
-            const intersect = intersects[0];
-            return {
-                block: intersect.object,
-                point: intersect.point,
-                face: intersect.face,
-                normal: intersect.face.normal
-            };
+        for (const intersect of intersects) {
+            // 只处理标记为世界方块的对象
+            if (intersect.object.userData && intersect.object.userData.isWorldBlock) {
+                // 如果是 InstancedMesh，我们需要确保击中了有效的实例（未被隐藏的）
+                if (intersect.object.isInstancedMesh) {
+                    const matrix = new THREE.Matrix4();
+                    intersect.object.getMatrixAt(intersect.instanceId, matrix);
+                    // 检查缩放是否为0 (我们用缩放0来"删除"实例)
+                    const scale = new THREE.Vector3();
+                    matrix.decompose(new THREE.Vector3(), new THREE.Quaternion(), scale);
+                    if (scale.x < 0.01) continue; // 跳过已删除的实例
+                }
+
+                return {
+                    block: intersect.object,
+                    instanceId: intersect.instanceId,
+                    point: intersect.point,
+                    face: intersect.face,
+                    normal: intersect.face.normal
+                };
+            }
         }
-
         return null;
     }
 
@@ -1004,26 +1055,37 @@ class MinecraftGame {
         const target = this.getTargetBlock();
         if (target) {
             const block = target.block;
-            const position = block.position.clone();
-            const blockType = block.userData.blockType;
+
+            // 反推方块逻辑坐标: 击中点 - 法线 * 0.5
+            const blockX = Math.floor(target.point.x - target.normal.x * 0.5);
+            const blockY = Math.floor(target.point.y - target.normal.y * 0.5);
+            const blockZ = Math.floor(target.point.z - target.normal.z * 0.5);
+
+            const key = `${blockX},${blockY},${blockZ}`;
+
+            // 确认方块存在于世界数据中
+            if (!this.world.worldGrid[key]) return;
+
+            const blockType = this.world.worldGrid[key].blockType; // 从世界数据中获取方块类型
 
             // 创建破坏粒子效果
-            this.createBreakParticles(position, blockType);
+            this.createBreakParticles(new THREE.Vector3(blockX + 0.5, blockY + 0.5, blockZ + 0.5), blockType);
 
-            // 从场景中移除
-            this.scene.remove(block);
-
-            // 从世界数据中移除
-            const index = this.world.blocks.indexOf(block);
-            if (index > -1) {
-                this.world.blocks.splice(index, 1);
+            if (block.isInstancedMesh) {
+                // InstancedMesh: 将实例缩小到0来隐藏
+                const matrix = new THREE.Matrix4();
+                block.getMatrixAt(target.instanceId, matrix);
+                matrix.scale(new THREE.Vector3(0, 0, 0)); // 缩放为0以隐藏
+                block.setMatrixAt(target.instanceId, matrix);
+                block.instanceMatrix.needsUpdate = true; // 标记为需要更新
+            } else {
+                // 普通 Mesh: 直接移除
+                this.scene.remove(block);
             }
 
-            // 从世界网格中移除
-            const key = `${position.x},${position.y},${position.z}`;
+            // 从世界数据中移除
             delete this.world.worldGrid[key];
-
-            console.log(`破坏了位置 (${position.x}, ${position.y}, ${position.z}) 的方块`);
+            console.log(`破坏了位置 (${blockX}, ${blockY}, ${blockZ}) 的方块`);
         }
     }
 
@@ -1057,20 +1119,25 @@ class MinecraftGame {
     }
 
     // 碰撞检测系统
+    // 统一使用精确的AABB碰撞检测
     checkCollision(position) {
-        const minX = Math.floor(position.x - this.playerRadius);
-        const maxX = Math.floor(position.x + this.playerRadius);
-        const minY = Math.floor(position.y - this.playerHeight / 2);
-        const maxY = Math.floor(position.y + this.playerHeight / 2);
-        const minZ = Math.floor(position.z - this.playerRadius);
-        const maxZ = Math.floor(position.z + this.playerRadius);
+        const range = 1; // 只需要检查相邻方块
+        const px = Math.floor(position.x);
+        const py = Math.floor(position.y);
+        const pz = Math.floor(position.z);
 
-        for (let x = minX; x <= maxX; x++) {
-            for (let y = minY; y <= maxY; y++) {
-                for (let z = minZ; z <= maxZ; z++) {
+        for (let x = px - range; x <= px + range; x++) {
+            for (let y = py - range; y <= py + range; y++) {
+                for (let z = pz - range; z <= pz + range; z++) {
                     const key = `${x},${y},${z}`;
                     if (this.world.worldGrid[key]) {
-                        return true;
+                        // 精确的AABB碰撞检测
+                        // 利用我们在 game.js 后面定义的 aabbCollision 方法 (或者直接内联逻辑)
+                        // 这里我们直接实现一个简单的 AABB check，避免依赖顺序
+                        const blockPos = { x, y, z };
+                        if (this.simpleAABBCheck(position, blockPos)) {
+                            return true;
+                        }
                     }
                 }
             }
@@ -1078,18 +1145,49 @@ class MinecraftGame {
         return false;
     }
 
-    checkGroundCollision(position) {
-        const minX = Math.floor(position.x - this.playerRadius);
-        const maxX = Math.floor(position.x + this.playerRadius);
-        const y = Math.floor(position.y - this.playerHeight / 2);
-        const minZ = Math.floor(position.z - this.playerRadius);
-        const maxZ = Math.floor(position.z + this.playerRadius);
+    simpleAABBCheck(playerPos, blockPos) {
+        // 玩家包围盒
+        const px = playerPos.x;
+        const pyCtr = playerPos.y; // 玩家中心Y
+        const pz = playerPos.z;
 
-        for (let x = minX; x <= maxX; x++) {
-            for (let z = minZ; z <= maxZ; z++) {
-                const key = `${x},${y},${z}`;
-                if (this.world.worldGrid[key]) {
-                    return true;
+        // 缩小一点点玩家高度，防止站在地面上时被判定为与地面碰撞从而无法移动
+        // 原理：站在地面时，py - by = 1.4，阈值也是 1.4。如果相等判定为撞，则无法移动。
+        // 我们让碰撞盒稍微短一点点 (0.01)，这样站在地面上时就不会算作碰撞。
+        const pr = this.playerRadius;
+        const ph = this.playerHeight - 0.1; // 关键修复：略微减小高度
+
+        // 方块包围盒 (中心点 blockPos，半边长 0.5)
+        const bx = blockPos.x;
+        const by = blockPos.y;
+        const bz = blockPos.z;
+        const bs = 0.5;
+
+        // AABB 碰撞检测
+        const collideX = Math.abs(px - bx) < (pr + bs);
+        const collideY = Math.abs(pyCtr - by) < (ph / 2 + bs);
+        const collideZ = Math.abs(pz - bz) < (pr + bs);
+
+        return collideX && collideY && collideZ;
+    }
+
+    checkGroundCollision(position) {
+        // 检查以 position 为中心的包围盒是否与任何方块相交
+        // 这里的 position 是预测的下一步位置
+        const range = 1;
+        const px = Math.floor(position.x);
+        const py = Math.floor(position.y - this.playerHeight / 2); // 重点检查脚下
+        const pz = Math.floor(position.z);
+
+        for (let x = px - range; x <= px + range; x++) {
+            for (let y = py - range; y <= py + range; y++) {
+                for (let z = pz - range; z <= pz + range; z++) {
+                    const key = `${x},${y},${z}`;
+                    if (this.world.worldGrid[key]) {
+                        if (this.simpleAABBCheck(position, { x, y, z })) {
+                            return true;
+                        }
+                    }
                 }
             }
         }
@@ -1118,15 +1216,16 @@ class MinecraftGame {
     findGroundLevel(x, z) {
         const blockX = Math.floor(x);
         const blockZ = Math.floor(z);
-
-        // 从上往下搜索最高的地面方块
-        for (let y = 25; y >= 0; y--) {
+        // 从高处向下搜索
+        for (let y = 100; y >= 0; y--) {
             const key = `${blockX},${y},${blockZ}`;
             if (this.world.worldGrid[key]) {
-                return y + 1; // 返回方块上面的高度
+                // 方块中心在 y，顶面在 y + 0.5
+                // 玩家脚底应该在方块顶面
+                return y + 0.5;
             }
         }
-        return 1; // 如果没有找到，返回默认高度
+        return 0; // 默认地面
     }
 
     // 脚步声效果
@@ -1649,13 +1748,19 @@ class MinecraftGame {
         };
 
         // 保存世界方块数据
+        // TODO: 适配 InstancedMesh 架构的存档系统
+        /*
         for (const [key, block] of Object.entries(this.world.worldGrid)) {
             const [x, y, z] = key.split(',').map(Number);
-            worldData.blocks.push({
-                x, y, z,
-                type: block.userData.blockType
-            });
+            // 简单判断是否是运行时方块 (Mesh)
+            if (block.isMesh) {
+                worldData.blocks.push({
+                    x, y, z,
+                    type: block.userData.blockType
+                });
+            }
         }
+        */
 
         localStorage.setItem(`minecraft_save_${slotIndex}`, JSON.stringify(worldData));
         console.log(`世界已保存到槽位 ${slotIndex}`);
@@ -1987,55 +2092,9 @@ class MinecraftGame {
 
 
     updateVisibility() {
-        // 检查相机位置是否变化
-        const cameraPosition = this.camera.position;
-        if (cameraPosition.distanceTo(this.lastCameraPosition) < 1) {
-            return; // 位置变化不大，跳过更新
-        }
-
-        this.lastCameraPosition.copy(cameraPosition);
-
-        // 视锥剔除和距离剔除
-        const frustum = new THREE.Frustum();
-        const matrix = new THREE.Matrix4().multiplyMatrices(
-            this.camera.projectionMatrix,
-            this.camera.matrixWorldInverse
-        );
-        frustum.setFromProjectionMatrix(matrix);
-
-        for (const block of this.world.blocks) {
-            const distance = block.position.distanceTo(cameraPosition);
-
-            // 距离剔除
-            if (distance > this.renderDistance) {
-                block.visible = false;
-                continue;
-            }
-
-            // 视锥剔除
-            const boundingBox = new THREE.Box3().setFromObject(block);
-            block.visible = frustum.intersectsBox(boundingBox);
-
-            // LOD系统 - 远距离简化
-            if (distance > this.renderDistance * 0.5) {
-                if (block.material.length) {
-                    // 多材质方块
-                    for (const mat of block.material) {
-                        mat.wireframe = true;
-                    }
-                } else {
-                    block.material.wireframe = true;
-                }
-            } else {
-                if (block.material.length) {
-                    for (const mat of block.material) {
-                        mat.wireframe = false;
-                    }
-                } else {
-                    block.material.wireframe = false;
-                }
-            }
-        }
+        // InstancedMesh 自动处理了大部分性能问题
+        // 这里保留方法框架以避免报错，但不再执行手动剔除
+        return;
     }
 
     // 优化碰撞检测
@@ -2328,15 +2387,71 @@ class MinecraftGame {
 
 // 世界生成器类
 class WorldGenerator {
-    constructor(scene, biomeType = 'forest') {
+    constructor(scene) {
         this.scene = scene;
-        this.blocks = [];
-        this.worldGrid = {}; // 用于快速查找方块位置
-        this.biomeType = biomeType;
-        this.createBlockTextures();
+        this.blocks = []; // 兼容旧代码，保持为空
+        this.worldGrid = {}; // 存储方块数据的对象: "x,y,z" -> { type, instanceId, mesh }
+
+        // 材质缓存
+        this.materials = {};
+        this.textures = {};
+
+        // 批量渲染数据
+        this.batchMode = false;
+        this.batchData = new Map(); // type -> { matrices: [], colors: [], positions: [] }
+        this.instancedMeshes = []; // 存储所有生成的 InstancedMesh
+
+        this.initTextures();
+        this.initMaterials(); // 预初始化材质
     }
 
-    createBlockTextures() {
+    initMaterials() {
+        const stdParams = { roughness: 0.8, metalness: 0.1 };
+
+        // 辅助函数：针对六面材质
+        const createSixSidedMat = (side, top, bottom) => [
+            new THREE.MeshStandardMaterial({ map: side, ...stdParams }), // Right
+            new THREE.MeshStandardMaterial({ map: side, ...stdParams }), // Left
+            new THREE.MeshStandardMaterial({ map: top, roughness: 1.0, metalness: 0.0 }), // Top
+            new THREE.MeshStandardMaterial({ map: bottom, ...stdParams }), // Bottom
+            new THREE.MeshStandardMaterial({ map: side, ...stdParams }), // Front
+            new THREE.MeshStandardMaterial({ map: side, ...stdParams })  // Back
+        ];
+
+        const createSingleMat = (map, params = {}) => new THREE.MeshStandardMaterial({ map, ...stdParams, ...params });
+
+        this.materials['grass'] = createSixSidedMat(this.grassSideTexture, this.grassTopTexture, this.dirtTexture);
+        this.materials['wood'] = createSixSidedMat(this.woodTexture, this.woodTopTexture, this.woodTopTexture);
+
+        this.materials['stone'] = createSingleMat(this.stoneTexture, { roughness: 0.6, metalness: 0.2 });
+        this.materials['dirt'] = createSingleMat(this.dirtTexture);
+        this.materials['leaves'] = createSingleMat(this.leavesTexture, { transparent: true, opacity: 0.8 });
+        this.materials['sand'] = createSingleMat(this.sandTexture, { roughness: 1.0, metalness: 0.0 });
+        this.materials['water'] = createSingleMat(this.waterTexture, { transparent: true, opacity: 0.7, roughness: 0.1, metalness: 0.1 });
+        this.materials['cactus'] = createSingleMat(this.cactusTexture);
+        this.materials['snow'] = createSingleMat(this.snowTexture || this.grassTopTexture); // Fallback
+
+        // 为其他简单方块创建默认材质
+        const simpleTypes = ['bread', 'apple', 'palmWood', 'palmLeaves', 'sakuraWood', 'sakuraLeaves', 'stonePath', 'coal_block'];
+        simpleTypes.forEach(type => {
+            let tex = this[`${type}Texture`];
+            // 尝试查找贴图，如果没有则用默认的
+            if (!tex && type === 'coal_block') tex = null; // 特殊处理
+
+            if (tex) {
+                this.materials[type] = createSingleMat(tex,
+                    type.includes('Leaves') ? { transparent: true, opacity: 0.85 } : {}
+                );
+            }
+        });
+
+        // 特殊：彩色和火焰材质是动态的，通常不直接缓存单一实例（除非用 color attribute）
+        // 对于 InstancedMesh，我们可以通过 instanceColor 来改变颜色
+        this.materials['colored'] = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0.0 });
+        this.materials['fire'] = new THREE.MeshStandardMaterial({ color: 0xff4500, emissive: 0xff4500, emissiveIntensity: 3.0 });
+    }
+
+    initTextures() {
         // 创建草地方块纹理
         this.grassTopTexture = this.createGrassTopTexture();
         this.grassSideTexture = this.createGrassSideTexture();
@@ -2963,6 +3078,7 @@ class WorldGenerator {
     generateTerrain(width, depth, biomeType = 'forest') {
         console.log(`🌍 开始生成 ${width}x${depth} 的${biomeType}场景`);
         this.biomeType = biomeType;
+        this.batchMode = true; // 开启批量模式
 
         // 根据场景类型选择生成方法
         switch (biomeType) {
@@ -2978,12 +3094,64 @@ class WorldGenerator {
             default:
                 this.generateForestTerrain(width, depth);
         }
-
+        this.finalizeGeneration(); // 结束批量模式并生成InstancedMesh
         console.log(`✅ ${biomeType}场景生成完成！`);
+    }
+
+    // 提交批量生成的方块
+    finalizeGeneration() {
+        console.log('🏗️ 开始构建实例化世界...');
+        const geometry = new THREE.BoxGeometry(1, 1, 1);
+
+        for (const [type, data] of this.batchData.entries()) {
+            if (data.matrices.length === 0) continue;
+
+            const material = this.materials[type] || this.materials['dirt'];
+            const mesh = new THREE.InstancedMesh(geometry, material, data.matrices.length);
+
+            // 启用阴影
+            mesh.castShadow = true;
+            mesh.receiveShadow = true;
+
+            // 填充矩阵和颜色
+            const dummy = new THREE.Object3D();
+            for (let i = 0; i < data.matrices.length; i++) {
+                // 如果存的是 Matrix4 数组，直接 set
+                // 这里我们存的是位置信息 {x,y,z} 来减少内存，现场计算矩阵
+                const pos = data.positions[i];
+                dummy.position.set(pos.x, pos.y, pos.z);
+                dummy.updateMatrix();
+                mesh.setMatrixAt(i, dummy.matrix);
+
+                if (data.colors[i] !== null) {
+                    mesh.setColorAt(i, new THREE.Color(data.colors[i]));
+                }
+            }
+
+            mesh.instanceMatrix.needsUpdate = true;
+            if (data.colors.some(c => c !== null)) mesh.instanceColor.needsUpdate = true;
+
+            // 保存引用以便后续可能的交互（简化的）
+            // 注意：为了支持 destroyBlock，我们需要反向映射
+            // 我们已经在 createBlock 中更新了 worldGrid
+
+            // 绑定类型信息到 Mesh，方便 Raycaster 识别
+            mesh.userData.isWorldBlock = true;
+            mesh.userData.blockType = type;
+
+            this.scene.add(mesh);
+            this.instancedMeshes.push(mesh);
+        }
+
+        this.batchMode = false;
+        this.batchData.clear();
+        console.log('✅ 世界构建完成！');
     }
 
     // 森林场景（默认）
     generateForestTerrain(width, depth) {
+        // 开启批量模式
+        // this.batchMode = true; // Moved to generateTerrain
         const baseHeight = 5;
         const noiseScale = 0.05;
         const heightVariation = 3;
@@ -3279,619 +3447,642 @@ class WorldGenerator {
             this.generateLantern(rx, ry + 1, z);
         }
 
-        // 生成熊猫 (2只)
-        for (let i = 0; i < 2; i++) {
-            const px = Math.floor(Math.random() * (width - 10) + 5);
-            const pz = Math.floor(Math.random() * (depth - 10) + 5);
-            // 避开道路
-            if (pz < depth / 2 - 5 || pz > depth / 2 + 5) {
-                // 既然没有heightMap，这里只能近似
-                this.generatePanda(px, baseHeight + 1, pz);
-            }
-        }
-
-        // 生成篝火
-        this.generateBonfire(15, baseHeight, 15);
     }
 
-    // 生成简易房子
-    generateHouse(x, y, z) {
-        const w = 5;
-        const d = 5;
-        const h = 4;
+    // 生成巨型熊猫雕像 (空地中心)
+    const bigPandaX = Math.floor(width / 2) + 10;
+    const bigPandaZ = Math.floor(depth / 2);
+        this.generateGiantPandaStatue(bigPandaX, baseHeight + 1, bigPandaZ);
 
-        // 生成地基（向下延伸防止浮空）
-        for (let i = 0; i < w; i++) {
-            for (let k = 0; k < d; k++) {
-                for (let dy = 0; dy > -3; dy--) {
-                    if (!this.worldGrid[`${x + i - 2},${y + dy - 1},${z + k - 2}`]) {
-                        this.createBlock(x + i - 2, y + dy - 1, z + k - 2, 'stone');
-                    }
-                }
-            }
-        }
+// 生成小熊猫 (2只)
+for (let i = 0; i < 2; i++) {
+    const px = Math.floor(Math.random() * (width - 10) + 5);
+    const pz = Math.floor(Math.random() * (depth - 10) + 5);
+    // 避开道路和巨型熊猫
+    if ((pz < depth / 2 - 5 || pz > depth / 2 + 5) && Math.abs(px - bigPandaX) > 8) {
+        // 既然没有heightMap，这里只能近似
+        this.generatePanda(px, baseHeight + 1, pz);
+    }
+}
 
-        // 墙壁
-        for (let i = 0; i < w; i++) {
-            for (let j = 0; j < h; j++) {
-                for (let k = 0; k < d; k++) {
-                    // 边界处生成墙壁
-                    if (i === 0 || i === w - 1 || k === 0 || k === d - 1) {
-                        // 门 (正面中间)
-                        if (k === 0 && i === 2 && j < 2) continue;
-                        // 窗户 (两侧)
-                        if (j === 1 && (i === 0 || i === w - 1) && k === 2) continue;
-
-                        let blockType = 'wood'; // 墙壁材质
-                        if (j === 0) blockType = 'stone'; // 地基圈
-
-                        this.createBlock(x + i - 2, y + j, z + k - 2, blockType);
-                    }
-                }
-            }
-        }
-
-        // 屋顶 (金字塔形)
-        for (let l = 0; l <= 2; l++) {
-            for (let i = -1 + l; i <= w - l; i++) {
-                for (let k = -1 + l; k <= d - l; k++) {
-                    this.createBlock(x + i - 2, y + h + l, z + k - 2, 'wood');
-                }
-            }
-        }
-
-        // 内部地板
-        for (let i = 1; i < w - 1; i++) {
-            for (let k = 1; k < d - 1; k++) {
-                this.createBlock(x + i - 2, y - 1, z + k - 2, 'wood');
-            }
-        }
+// 生成篝火
+this.generateBonfire(15, baseHeight, 15);
     }
 
-    // 生成大石头/假山
-    generateBigRock(x, y, z) {
-        const radius = Math.floor(Math.random() * 2) + 2; // 半径 2-3
+// 生成巨型熊猫雕像
+generateGiantPandaStatue(x, y, z) {
+    const whiteColor = 0xFFFFFF; // 白色
+    const blackColor = 0x222222; // 黑色
 
-        for (let i = -radius; i <= radius; i++) {
-            for (let j = 0; j <= radius; j++) {
-                for (let k = -radius; k <= radius; k++) {
-                    // 简单的球体距离判断，加一点随机噪点
-                    if (Math.sqrt(i * i + j * j + k * k) <= radius + (Math.random() * 0.5)) {
-                        this.createBlock(x + i, y + j, z + k, 'stone');
-                    }
-                }
-            }
-        }
-    }
-
-    // 生成金字塔
-    generatePyramid(x, y, z) {
-        const size = 9; // 底部大小 (奇数)
-        const height = Math.floor(size / 2) + 1;
-
-        for (let l = 0; l < height; l++) {
-            const currentSize = size - l * 2;
-            const start = -Math.floor(currentSize / 2);
-            const end = Math.floor(currentSize / 2);
-
-            for (let i = start; i <= end; i++) {
-                for (let k = start; k <= end; k++) {
-                    // 空心金字塔？可以是实心的
-                    this.createBlock(x + i, y + l, z + k, 'sand');
-                }
-            }
-        }
-        // 顶部装饰
-        this.createBlock(x, y + height, z, 'stone');
-    }
-
-    // 生成枯井
-    generateWell(x, y, z) {
-        // 井壁
-        for (let i = -1; i <= 1; i++) {
-            for (let k = -1; k <= 1; k++) {
-                if (i === 0 && k === 0) {
-                    this.createBlock(x, y - 1, z, 'water'); // 底部一点水
-                    continue;
-                }
-                this.createBlock(x + i, y, z + k, 'stone');
-                this.createBlock(x + i, y + 1, z + k, 'stone');
-            }
-        }
-        // 支架
-        this.createBlock(x - 1, y + 2, z, 'wood');
-        this.createBlock(x + 1, y + 2, z, 'wood');
-        this.createBlock(x - 1, y + 3, z, 'wood');
-        this.createBlock(x + 1, y + 3, z, 'wood');
-        // 顶盖
-        for (let i = -1; i <= 1; i++) this.createBlock(x + i, y + 3, z, 'wood');
-    }
-
-    // 生成沙堡
-    generateSandcastle(x, y, z) {
-        // 主塔
-        this.createBlock(x, y, z, 'sand');
-        this.createBlock(x, y + 1, z, 'sand');
-        // 四周城墙
-        this.createBlock(x + 1, y, z, 'sand');
-        this.createBlock(x - 1, y, z, 'sand');
-        this.createBlock(x, y, z + 1, 'sand');
-        this.createBlock(x, y, z - 1, 'sand');
-        // 小旗子
-        this.createBlock(x, y + 2, z, 'wood'); // 用wood代替stick
-    }
-
-    // 生成鸟居 (红色木头 -> sakuraWood替代)
-    generateTorii(x, y, z) {
-        // 左右柱子
-        for (let j = 0; j < 4; j++) {
-            this.createBlock(x - 2, y + j, z, 'sakuraWood');
-            this.createBlock(x + 2, y + j, z, 'sakuraWood');
-        }
-        // 两个横梁
-        for (let i = -3; i <= 3; i++) {
-            this.createBlock(x + i, y + 3, z, 'sakuraWood'); // 下横梁
-            this.createBlock(x + i, y + 4, z, 'sakuraWood'); // 上横梁
-        }
-        // 中间牌匾
-        this.createBlock(x, y + 3, z, 'wood'); // 修正y坐标，避免浮空
-    }
-
-    // 生成石灯笼
-    generateLantern(x, y, z) {
-        this.createBlock(x, y, z, 'stone'); // 基座
-        this.createBlock(x, y + 1, z, 'stone'); // 灯柱
-        this.createBlock(x, y + 2, z, 'stone'); // 灯室（发光？）
-        // 灯盖 (四周)
-        this.createBlock(x + 1, y + 2, z, 'stonePath');
-        this.createBlock(x - 1, y + 2, z, 'stonePath');
-        this.createBlock(x, y + 2, z + 1, 'stonePath');
-        this.createBlock(x, y + 2, z - 1, 'stonePath');
-    }
-
-    // 高度图生成辅助方法
-    generateHeightMap(width, depth, baseHeight, noiseScale, heightVariation) {
-        const heightMap = [];
-        for (let x = 0; x < width; x++) {
-            heightMap[x] = [];
-            for (let z = 0; z < depth; z++) {
-                let height = 0;
-                height += Math.sin(x * noiseScale * Math.PI) * heightVariation * 0.3;
-                height += Math.sin(z * noiseScale * Math.PI) * heightVariation * 0.3;
-                height += Math.sin((x + z) * noiseScale * Math.PI * 0.5) * heightVariation * 0.2;
-                height += (Math.random() - 0.5) * 0.5;
-                heightMap[x][z] = Math.max(1, Math.floor(height + baseHeight));
-            }
-        }
-
-        // 平滑处理
-        for (let pass = 0; pass < 2; pass++) {
-            for (let x = 1; x < width - 1; x++) {
-                for (let z = 1; z < depth - 1; z++) {
-                    const neighbors = [
-                        heightMap[x - 1][z], heightMap[x + 1][z],
-                        heightMap[x][z - 1], heightMap[x][z + 1],
-                        heightMap[x][z]
-                    ];
-                    heightMap[x][z] = Math.floor(neighbors.reduce((a, b) => a + b) / neighbors.length);
-                }
-            }
-        }
-
-        return heightMap;
-    }
-
-    // 生成仙人掌
-    generateCactus(x, y, z) {
-        const height = 2 + Math.floor(Math.random() * 3);
-        for (let i = 0; i < height; i++) {
-            this.createBlock(x, y + i, z, 'cactus');
-        }
-        // 仙人掌手臂
-        if (height >= 3 && Math.random() < 0.5) {
-            const armY = y + Math.floor(height / 2);
-            const armDir = Math.random() < 0.5 ? 1 : -1;
-            this.createBlock(x + armDir, armY, z, 'cactus');
-            this.createBlock(x + armDir, armY + 1, z, 'cactus');
-        }
-    }
-
-    // 生成巨型篝火
-    generateBonfire(x, y, z) {
-        // 底部石头圈
-        for (let i = -2; i <= 2; i++) {
-            for (let k = -2; k <= 2; k++) {
-                if (Math.abs(i) === 2 || Math.abs(k) === 2) {
-                    this.createBlock(x + i, y, z + k, 'stone');
-                } else {
-                    this.createBlock(x + i, y, z + k, 'dirt'); // 内部土地
-                }
-            }
-        }
-        // 木材堆
-        this.createBlock(x, y, z, 'wood');
-        this.createBlock(x + 1, y + 1, z, 'wood');
-        this.createBlock(x - 1, y + 1, z, 'wood');
-        this.createBlock(x, y + 1, z + 1, 'wood');
-        this.createBlock(x, y + 1, z - 1, 'wood');
-
-        // 火焰
-        this.createBlock(x, y + 1, z, 'fire');
-        this.createBlock(x, y + 2, z, 'fire');
-        this.createBlock(x + 1, y + 1, z + 1, 'fire');
-        this.createBlock(x - 1, y + 1, z - 1, 'fire');
-
-        // 添加真实光源
-        const light = new THREE.PointLight(0xFF6600, 2, 40);
-        light.position.set(x, y + 4, z);
-        light.castShadow = true;
-        // 优化阴影
-        light.shadow.mapSize.width = 512;
-        light.shadow.mapSize.height = 512;
-        light.shadow.camera.near = 0.5;
-        light.shadow.camera.far = 50;
-        this.scene.add(light);
-    }
-
-    // 生成大象
-    generateElephant(x, y, z) {
-        const grey = 0x808090;
-        const white = 0xffffff;
-
-        // 腿 (四条)
-        // 左前
-        this.createVoxelBox(x - 2, y, z - 2, 2, 3, 2, 'colored', grey);
-        // 右前
-        this.createVoxelBox(x + 2, y, z - 2, 2, 3, 2, 'colored', grey);
-        // 左后
-        this.createVoxelBox(x - 2, y, z + 3, 2, 3, 2, 'colored', grey);
-        // 右后
-        this.createVoxelBox(x + 2, y, z + 3, 2, 3, 2, 'colored', grey);
-
-        // 身体
-        this.createVoxelBox(x - 3, y + 3, z - 3, 7, 5, 9, 'colored', grey);
-
-        // 头
-        this.createVoxelBox(x - 2, y + 5, z - 6, 5, 5, 4, 'colored', grey);
-
-        // 鼻子
-        this.createVoxelBox(x - 0.5, y + 3, z - 8, 2, 4, 2, 'colored', grey); // 向下垂
-
-        // 耳朵 (薄片)
-        this.createVoxelBox(x - 4, y + 6, z - 5, 1, 3, 2, 'colored', grey); // 左耳
-        this.createVoxelBox(x + 4, y + 6, z - 5, 1, 3, 2, 'colored', grey); // 右耳
-
-        // 牙
-        this.createVoxelBox(x - 1, y + 4, z - 7, 1, 2, 1, 'colored', white);
-        this.createVoxelBox(x + 1, y + 4, z - 7, 1, 2, 1, 'colored', white);
-    }
-
-    // 生成老虎
-    generateTiger(x, y, z) {
-        const orange = 0xFF8800;
-        const black = 0x111111;
-        const white = 0xffffff;
-
-        // 腿
-        this.createVoxelBox(x - 1, y, z - 2, 1, 2, 1, 'colored', orange);
-        this.createVoxelBox(x + 1, y, z - 2, 1, 2, 1, 'colored', orange);
-        this.createVoxelBox(x - 1, y, z + 2, 1, 2, 1, 'colored', orange);
-        this.createVoxelBox(x + 1, y, z + 2, 1, 2, 1, 'colored', orange);
-
-        // 身体
-        this.createVoxelBox(x - 1.5, y + 2, z - 3, 4, 3, 6, 'colored', orange);
-        // 条纹 (简单替换几个方块)
-        this.createBlock(x, y + 4, z, 'colored', black);
-        this.createBlock(x - 1, y + 3, z - 1, 'colored', black);
-        this.createBlock(x + 1, y + 3, z + 1, 'colored', black);
-
-        // 头
-        this.createVoxelBox(x - 1, y + 3, z - 5, 3, 3, 3, 'colored', orange);
-        this.createBlock(x, y + 4, z - 5, 'colored', black); // 王
-
-        // 尾巴
-        this.createVoxelBox(x, y + 3, z + 3, 1, 1, 4, 'colored', orange);
-        this.createBlock(x, y + 3, z + 6, 'colored', black);
-    }
-
-    // 生成长颈鹿
-    generateGiraffe(x, y, z) {
-        const yellow = 0xFFDD00;
-        const brown = 0x8B4513;
-
-        // 腿 (细长)
-        this.createVoxelBox(x - 1, y, z - 1, 1, 4, 1, 'colored', yellow);
-        this.createVoxelBox(x + 1, y, z - 1, 1, 4, 1, 'colored', yellow);
-        this.createVoxelBox(x - 1, y, z + 1, 1, 4, 1, 'colored', yellow);
-        this.createVoxelBox(x + 1, y, z + 1, 1, 4, 1, 'colored', yellow);
-
-        // 身体 (短)
-        this.createVoxelBox(x - 1, y + 4, z - 2, 3, 3, 4, 'colored', yellow);
-        // 斑点
-        this.createBlock(x, y + 5, z, 'colored', brown);
-
-        // 脖子 (长)
-        this.createVoxelBox(x, y + 6, z - 1, 1, 6, 1, 'colored', yellow);
-
-        // 头
-        this.createVoxelBox(x, y + 12, z - 1.5, 2, 2, 2, 'colored', yellow);
-    }
-
-    // 生成熊猫
-    generatePanda(x, y, z) {
-        const white = 0xffffff;
-        const black = 0x111111;
-
-        // 腿
-        this.createVoxelBox(x - 1, y, z, 1, 2, 1, 'colored', black);
-        this.createVoxelBox(x + 1, y, z, 1, 2, 1, 'colored', black);
-
-        // 身体
-        this.createVoxelBox(x - 1.5, y + 2, z - 0.5, 4, 4, 3, 'colored', white);
-        // 上肢黑
-        this.createBlock(x - 1, y + 4, z + 0.5, 'colored', black);
-        this.createBlock(x + 2, y + 4, z + 0.5, 'colored', black);
-
-        // 头
-        this.createVoxelBox(x - 1, y + 6, z - 0.5, 3, 3, 3, 'colored', white);
-
-        // 耳朵眼圈
-        this.createBlock(x - 0.5, y + 7, z - 0.6, 'colored', black); // 眼
-        this.createBlock(x + 1.5, y + 7, z - 0.6, 'colored', black); // 眼
-        this.createBlock(x - 1, y + 9, z, 'colored', black); // 耳
-        this.createBlock(x + 2, y + 9, z, 'colored', black); // 耳
-    }
-
-    // 生成恐龙
-    generateDino(x, y, z) {
-        const green = 0x228B22;
-        const red = 0xAA0000; // 背棘
-
-        // 腿
-        this.createVoxelBox(x - 1, y, z, 1, 3, 2, 'colored', green);
-        this.createVoxelBox(x + 2, y, z, 1, 3, 2, 'colored', green);
-
-        // 身体
-        this.createVoxelBox(x - 1, y + 3, z - 2, 4, 4, 6, 'colored', green);
-
-        // 尾巴
-        this.createVoxelBox(x, y + 2, z + 4, 2, 2, 4, 'colored', green);
-
-        // 头颈
-        this.createVoxelBox(x, y + 5, z - 4, 2, 3, 2, 'colored', green); // 颈
-        this.createVoxelBox(x, y + 7, z - 5, 3, 3, 4, 'colored', green); // 头
-
-        // 背棘
-        for (let k = -2; k < 4; k += 2) {
-            this.createBlock(x + 1, y + 7, z + k, 'colored', red);
-        }
-    }
-
-    // 辅助生成盒子的方法
-    createVoxelBox(x, y, z, w, h, d, type, color) {
-        const startX = Math.round(x);
-        const startY = Math.round(y);
-        const startZ = Math.round(z);
-
-        for (let i = 0; i < w; i++) {
-            for (let j = 0; j < h; j++) {
-                for (let k = 0; k < d; k++) {
-                    this.createBlock(startX + i, startY + j, startZ + k, type, color);
-                }
-            }
-        }
-    }
-
-    // 生成棕榈树
-    generatePalmTree(x, y, z) {
-        const trunkHeight = 5 + Math.floor(Math.random() * 3);
-
-        // 树干
-        for (let i = 0; i < trunkHeight; i++) {
-            this.createBlock(x, y + i, z, 'palmWood');
-        }
-
-        // 棕榈叶（扇形展开）
-        const topY = y + trunkHeight;
-        const leafOffsets = [
-            [2, 0, 0], [-2, 0, 0], [0, 0, 2], [0, 0, -2],
-            [1, 0, 1], [-1, 0, 1], [1, 0, -1], [-1, 0, -1],
-            [1, -1, 2], [-1, -1, 2], [1, -1, -2], [-1, -1, -2],
-            [2, -1, 1], [-2, -1, 1], [2, -1, -1], [-2, -1, -1]
-        ];
-        leafOffsets.forEach(offset => {
-            this.createBlock(x + offset[0], topY + offset[1], z + offset[2], 'palmLeaves');
-        });
-    }
-
-    // 生成樱花树
-    generateSakuraTree(x, y, z) {
-        const trunkHeight = 4 + Math.floor(Math.random() * 2);
-
-        // 深色树干
-        for (let i = 0; i < trunkHeight; i++) {
-            this.createBlock(x, y + i, z, 'sakuraWood');
-        }
-
-        // 粉色樱花树冠（更大更饱满）
-        const leavesY = y + trunkHeight;
+    // 1. 身体 (坐姿)
+    for (let dy = 0; dy < 5; dy++) {
         for (let dx = -3; dx <= 3; dx++) {
-            for (let dy = -1; dy <= 3; dy++) {
-                for (let dz = -3; dz <= 3; dz++) {
-                    const distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
-                    if (distance <= 3.5 && Math.random() < 0.75) {
-                        const key = `${x + dx},${leavesY + dy},${z + dz}`;
-                        if (!this.worldGrid[key]) {
-                            this.createBlock(x + dx, leavesY + dy, z + dz, 'sakuraLeaves');
-                        }
-                    }
+            for (let dz = -3; dz <= 3; dz++) {
+                // 圆润的身体
+                if (dx * dx + dy * dy * 0.5 + dz * dz < 10) {
+                    this.createBlock(x + dx, y + dy, z + dz, 'colored', whiteColor);
                 }
             }
         }
     }
 
-    // 简化的柏林噪声算法
-    getTerrainHeight(x, z, scale) {
-        // 使用多层正弦波模拟噪声
-        let height = 0;
-        height += Math.sin(x * 2) * 2;
-        height += Math.sin(z * 2) * 2;
-        height += Math.sin(x * 4 + z * 4) * 1;
-        height += Math.sin(x * 8 - z * 6) * 0.5;
-        height += Math.random() * 2 - 1; // 添加随机性
+    // 2. 后腿 (黑色，坐着伸出来)
+    this.createVoxelBox(x - 3, y, z + 2, 2, 2, 3, 'colored', blackColor); // 左后腿
+    this.createVoxelBox(x + 2, y, z + 2, 2, 2, 3, 'colored', blackColor); // 右后腿
 
-        return Math.max(1, Math.floor(height + scale / 2));
-    }
+    // 3. 前腿/手臂 (黑色，支撑在地上或抱着东西)
+    this.createVoxelBox(x - 3, y + 2, z - 2, 2, 3, 2, 'colored', blackColor); // 左臂
+    this.createVoxelBox(x + 2, y + 2, z - 2, 2, 3, 2, 'colored', blackColor); // 右臂
 
-    // 生成树木
-    generateTree(x, y, z) {
-        const trunkHeight = 4 + Math.floor(Math.random() * 2); // 4-5格高
-
-        // 生成树干
-        for (let i = 0; i < trunkHeight; i++) {
-            this.createBlock(x, y + i, z, 'wood');
-        }
-
-        // 生成树冠（简单的球形）
-        const leavesY = y + trunkHeight;
-        const leavesRadius = 2;
-
-        for (let dx = -leavesRadius; dx <= leavesRadius; dx++) {
-            for (let dy = -1; dy <= 2; dy++) {
-                for (let dz = -leavesRadius; dz <= leavesRadius; dz++) {
-                    const distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
-                    if (distance <= leavesRadius && Math.random() < 0.8) {
-                        const leafX = x + dx;
-                        const leafY = leavesY + dy;
-                        const leafZ = z + dz;
-
-                        // 检查位置是否空闲
-                        const key = `${leafX},${leafY},${leafZ}`;
-                        if (!this.worldGrid[key]) {
-                            this.createBlock(leafX, leafY, leafZ, 'leaves');
-                        }
-                    }
+    // 4. 头部 (大圆头)
+    const headY = y + 5;
+    for (let dy = 0; dy < 4; dy++) {
+        for (let dx = -3; dx <= 3; dx++) {
+            for (let dz = -2; dz <= 2; dz++) {
+                if (dx * dx + dy * dy + dz * dz < 10) {
+                    this.createBlock(x + dx, headY + dy, z + dz, 'colored', whiteColor);
                 }
             }
         }
     }
 
-    createBlock(x, y, z, type = 'grass', color = null) {
-        const geometry = new THREE.BoxGeometry(1, 1, 1);
+    // 5. 耳朵 (黑色)
+    this.createBlock(x - 2, headY + 3, z, 'colored', blackColor);
+    this.createBlock(x - 3, headY + 2, z, 'colored', blackColor);
+    this.createBlock(x + 2, headY + 3, z, 'colored', blackColor);
+    this.createBlock(x + 3, headY + 2, z, 'colored', blackColor);
 
-        let materials;
-        // 通用材质设置：开启PBR物理渲染，接收阴影，反射光线
-        const stdParams = { roughness: 0.8, metalness: 0.1 };
+    // 6. 眼睛 (黑眼圈 + 眼睛)
+    // 黑眼圈
+    this.createBlock(x - 1, headY + 1, z - 2, 'colored', blackColor);
+    this.createBlock(x + 1, headY + 1, z - 2, 'colored', blackColor);
+    // 眼睛 (白色瞳孔点缀)
+    // this.createBlock(x - 1, headY + 1, z - 3, 'colored', 0x000000); 
 
-        if (type === 'grass') {
-            materials = [
-                new THREE.MeshStandardMaterial({ map: this.grassSideTexture, ...stdParams }), // 右
-                new THREE.MeshStandardMaterial({ map: this.grassSideTexture, ...stdParams }), // 左
-                new THREE.MeshStandardMaterial({ map: this.grassTopTexture, roughness: 1.0, metalness: 0.0 }), // 上 (草地不反光)
-                new THREE.MeshStandardMaterial({ map: this.dirtTexture, ...stdParams }), // 下
-                new THREE.MeshStandardMaterial({ map: this.grassSideTexture, ...stdParams }), // 前
-                new THREE.MeshStandardMaterial({ map: this.grassSideTexture, ...stdParams })  // 后
-            ];
-        } else if (type === 'stone') {
-            materials = new THREE.MeshStandardMaterial({ map: this.stoneTexture, roughness: 0.6, metalness: 0.2 });
-        } else if (type === 'wood') {
-            materials = [
-                new THREE.MeshStandardMaterial({ map: this.woodTexture, ...stdParams }), // 右
-                new THREE.MeshStandardMaterial({ map: this.woodTexture, ...stdParams }), // 左
-                new THREE.MeshStandardMaterial({ map: this.woodTopTexture, ...stdParams }), // 上
-                new THREE.MeshStandardMaterial({ map: this.woodTopTexture, ...stdParams }), // 下
-                new THREE.MeshStandardMaterial({ map: this.woodTexture, ...stdParams }), // 前
-                new THREE.MeshStandardMaterial({ map: this.woodTexture, ...stdParams })  // 后
-            ];
+    // 7. 鼻子
+    this.createBlock(x, headY, z - 2, 'colored', blackColor);
+}
+
+// 生成简易房子
+generateHouse(x, y, z) {
+    const w = 5;
+    const d = 5;
+    const h = 4;
+
+    // 生成地基（向下延伸防止浮空）
+    for (let i = 0; i < w; i++) {
+        for (let k = 0; k < d; k++) {
+            for (let dy = 0; dy > -3; dy--) {
+                if (!this.worldGrid[`${x + i - 2},${y + dy - 1},${z + k - 2}`]) {
+                    this.createBlock(x + i - 2, y + dy - 1, z + k - 2, 'stone');
+                }
+            }
+        }
+    }
+
+    // 墙壁
+    for (let i = 0; i < w; i++) {
+        for (let j = 0; j < h; j++) {
+            for (let k = 0; k < d; k++) {
+                // 边界处生成墙壁
+                if (i === 0 || i === w - 1 || k === 0 || k === d - 1) {
+                    // 门 (正面中间)
+                    if (k === 0 && i === 2 && j < 2) continue;
+                    // 窗户 (两侧)
+                    if (j === 1 && (i === 0 || i === w - 1) && k === 2) continue;
+
+                    let blockType = 'wood'; // 墙壁材质
+                    if (j === 0) blockType = 'stone'; // 地基圈
+
+                    this.createBlock(x + i - 2, y + j, z + k - 2, blockType);
+                }
+            }
+        }
+    }
+
+    // 屋顶 (金字塔形)
+    for (let l = 0; l <= 2; l++) {
+        for (let i = -1 + l; i <= w - l; i++) {
+            for (let k = -1 + l; k <= d - l; k++) {
+                this.createBlock(x + i - 2, y + h + l, z + k - 2, 'wood');
+            }
+        }
+    }
+
+    // 内部地板
+    for (let i = 1; i < w - 1; i++) {
+        for (let k = 1; k < d - 1; k++) {
+            this.createBlock(x + i - 2, y - 1, z + k - 2, 'wood');
+        }
+    }
+}
+
+// 生成大石头/假山
+generateBigRock(x, y, z) {
+    const radius = Math.floor(Math.random() * 2) + 2; // 半径 2-3
+
+    for (let i = -radius; i <= radius; i++) {
+        for (let j = 0; j <= radius; j++) {
+            for (let k = -radius; k <= radius; k++) {
+                // 简单的球体距离判断，加一点随机噪点
+                if (Math.sqrt(i * i + j * j + k * k) <= radius + (Math.random() * 0.5)) {
+                    this.createBlock(x + i, y + j, z + k, 'stone');
+                }
+            }
+        }
+    }
+}
+
+// 生成金字塔
+generatePyramid(x, y, z) {
+    const size = 9; // 底部大小 (奇数)
+    const height = Math.floor(size / 2) + 1;
+
+    for (let l = 0; l < height; l++) {
+        const currentSize = size - l * 2;
+        const start = -Math.floor(currentSize / 2);
+        const end = Math.floor(currentSize / 2);
+
+        for (let i = start; i <= end; i++) {
+            for (let k = start; k <= end; k++) {
+                // 空心金字塔？可以是实心的
+                this.createBlock(x + i, y + l, z + k, 'sand');
+            }
+        }
+    }
+    // 顶部装饰
+    this.createBlock(x, y + height, z, 'stone');
+}
+
+// 生成枯井
+generateWell(x, y, z) {
+    // 井壁
+    for (let i = -1; i <= 1; i++) {
+        for (let k = -1; k <= 1; k++) {
+            if (i === 0 && k === 0) {
+                this.createBlock(x, y - 1, z, 'water'); // 底部一点水
+                continue;
+            }
+            this.createBlock(x + i, y, z + k, 'stone');
+            this.createBlock(x + i, y + 1, z + k, 'stone');
+        }
+    }
+    // 支架
+    this.createBlock(x - 1, y + 2, z, 'wood');
+    this.createBlock(x + 1, y + 2, z, 'wood');
+    this.createBlock(x - 1, y + 3, z, 'wood');
+    this.createBlock(x + 1, y + 3, z, 'wood');
+    // 顶盖
+    for (let i = -1; i <= 1; i++) this.createBlock(x + i, y + 3, z, 'wood');
+}
+
+// 生成沙堡
+generateSandcastle(x, y, z) {
+    // 主塔
+    this.createBlock(x, y, z, 'sand');
+    this.createBlock(x, y + 1, z, 'sand');
+    // 四周城墙
+    this.createBlock(x + 1, y, z, 'sand');
+    this.createBlock(x - 1, y, z, 'sand');
+    this.createBlock(x, y, z + 1, 'sand');
+    this.createBlock(x, y, z - 1, 'sand');
+    // 小旗子
+    this.createBlock(x, y + 2, z, 'wood'); // 用wood代替stick
+}
+
+// 生成鸟居 (红色木头 -> sakuraWood替代)
+generateTorii(x, y, z) {
+    // 左右柱子
+    for (let j = 0; j < 4; j++) {
+        this.createBlock(x - 2, y + j, z, 'sakuraWood');
+        this.createBlock(x + 2, y + j, z, 'sakuraWood');
+    }
+    // 两个横梁
+    for (let i = -3; i <= 3; i++) {
+        this.createBlock(x + i, y + 3, z, 'sakuraWood'); // 下横梁
+        this.createBlock(x + i, y + 4, z, 'sakuraWood'); // 上横梁
+    }
+    // 中间牌匾
+    this.createBlock(x, y + 3, z, 'wood'); // 修正y坐标，避免浮空
+}
+
+// 生成石灯笼
+generateLantern(x, y, z) {
+    this.createBlock(x, y, z, 'stone'); // 基座
+    this.createBlock(x, y + 1, z, 'stone'); // 灯柱
+    this.createBlock(x, y + 2, z, 'stone'); // 灯室（发光？）
+    // 灯盖 (四周)
+    this.createBlock(x + 1, y + 2, z, 'stonePath');
+    this.createBlock(x - 1, y + 2, z, 'stonePath');
+    this.createBlock(x, y + 2, z + 1, 'stonePath');
+    this.createBlock(x, y + 2, z - 1, 'stonePath');
+}
+
+// 高度图生成辅助方法
+generateHeightMap(width, depth, baseHeight, noiseScale, heightVariation) {
+    const heightMap = [];
+    for (let x = 0; x < width; x++) {
+        heightMap[x] = [];
+        for (let z = 0; z < depth; z++) {
+            let height = 0;
+            height += Math.sin(x * noiseScale * Math.PI) * heightVariation * 0.3;
+            height += Math.sin(z * noiseScale * Math.PI) * heightVariation * 0.3;
+            height += Math.sin((x + z) * noiseScale * Math.PI * 0.5) * heightVariation * 0.2;
+            height += (Math.random() - 0.5) * 0.5;
+            heightMap[x][z] = Math.max(1, Math.floor(height + baseHeight));
+        }
+    }
+
+    // 平滑处理
+    for (let pass = 0; pass < 2; pass++) {
+        for (let x = 1; x < width - 1; x++) {
+            for (let z = 1; z < depth - 1; z++) {
+                const neighbors = [
+                    heightMap[x - 1][z], heightMap[x + 1][z],
+                    heightMap[x][z - 1], heightMap[x][z + 1],
+                    heightMap[x][z]
+                ];
+                heightMap[x][z] = Math.floor(neighbors.reduce((a, b) => a + b) / neighbors.length);
+            }
+        }
+    }
+
+    return heightMap;
+}
+
+// 生成仙人掌
+generateCactus(x, y, z) {
+    const height = 2 + Math.floor(Math.random() * 3);
+    for (let i = 0; i < height; i++) {
+        this.createBlock(x, y + i, z, 'cactus');
+    }
+    // 仙人掌手臂
+    if (height >= 3 && Math.random() < 0.5) {
+        const armY = y + Math.floor(height / 2);
+        const armDir = Math.random() < 0.5 ? 1 : -1;
+        this.createBlock(x + armDir, armY, z, 'cactus');
+        this.createBlock(x + armDir, armY + 1, z, 'cactus');
+    }
+}
+
+// 生成巨型篝火
+generateBonfire(x, y, z) {
+    // 底部石头圈
+    for (let i = -2; i <= 2; i++) {
+        for (let k = -2; k <= 2; k++) {
+            if (Math.abs(i) === 2 || Math.abs(k) === 2) {
+                this.createBlock(x + i, y, z + k, 'stone');
+            } else {
+                this.createBlock(x + i, y, z + k, 'dirt'); // 内部土地
+            }
+        }
+    }
+    // 木材堆
+    this.createBlock(x, y, z, 'wood');
+    this.createBlock(x + 1, y + 1, z, 'wood');
+    this.createBlock(x - 1, y + 1, z, 'wood');
+    this.createBlock(x, y + 1, z + 1, 'wood');
+    this.createBlock(x, y + 1, z - 1, 'wood');
+
+    // 火焰
+    this.createBlock(x, y + 1, z, 'fire');
+    this.createBlock(x, y + 2, z, 'fire');
+    this.createBlock(x + 1, y + 1, z + 1, 'fire');
+    this.createBlock(x - 1, y + 1, z - 1, 'fire');
+
+    // 添加真实光源
+    const light = new THREE.PointLight(0xFF6600, 2, 40);
+    light.position.set(x, y + 4, z);
+    light.castShadow = true;
+    // 优化阴影
+    light.shadow.mapSize.width = 512;
+    light.shadow.mapSize.height = 512;
+    light.shadow.camera.near = 0.5;
+    light.shadow.camera.far = 50;
+    this.scene.add(light);
+}
+
+// 生成大象
+generateElephant(x, y, z) {
+    const grey = 0x808090;
+    const white = 0xffffff;
+
+    // 腿 (四条)
+    // 左前
+    this.createVoxelBox(x - 2, y, z - 2, 2, 3, 2, 'colored', grey);
+    // 右前
+    this.createVoxelBox(x + 2, y, z - 2, 2, 3, 2, 'colored', grey);
+    // 左后
+    this.createVoxelBox(x - 2, y, z + 3, 2, 3, 2, 'colored', grey);
+    // 右后
+    this.createVoxelBox(x + 2, y, z + 3, 2, 3, 2, 'colored', grey);
+
+    // 身体
+    this.createVoxelBox(x - 3, y + 3, z - 3, 7, 5, 9, 'colored', grey);
+
+    // 头
+    this.createVoxelBox(x - 2, y + 5, z - 6, 5, 5, 4, 'colored', grey);
+
+    // 鼻子
+    this.createVoxelBox(x - 0.5, y + 3, z - 8, 2, 4, 2, 'colored', grey); // 向下垂
+
+    // 耳朵 (薄片)
+    this.createVoxelBox(x - 4, y + 6, z - 5, 1, 3, 2, 'colored', grey); // 左耳
+    this.createVoxelBox(x + 4, y + 6, z - 5, 1, 3, 2, 'colored', grey); // 右耳
+
+    // 牙
+    this.createVoxelBox(x - 1, y + 4, z - 7, 1, 2, 1, 'colored', white);
+    this.createVoxelBox(x + 1, y + 4, z - 7, 1, 2, 1, 'colored', white);
+}
+
+// 生成老虎
+generateTiger(x, y, z) {
+    const orange = 0xFF8800;
+    const black = 0x111111;
+    const white = 0xffffff;
+
+    // 腿
+    this.createVoxelBox(x - 1, y, z - 2, 1, 2, 1, 'colored', orange);
+    this.createVoxelBox(x + 1, y, z - 2, 1, 2, 1, 'colored', orange);
+    this.createVoxelBox(x - 1, y, z + 2, 1, 2, 1, 'colored', orange);
+    this.createVoxelBox(x + 1, y, z + 2, 1, 2, 1, 'colored', orange);
+
+    // 身体
+    this.createVoxelBox(x - 1.5, y + 2, z - 3, 4, 3, 6, 'colored', orange);
+    // 条纹 (简单替换几个方块)
+    this.createBlock(x, y + 4, z, 'colored', black);
+    this.createBlock(x - 1, y + 3, z - 1, 'colored', black);
+    this.createBlock(x + 1, y + 3, z + 1, 'colored', black);
+
+    // 头
+    this.createVoxelBox(x - 1, y + 3, z - 5, 3, 3, 3, 'colored', orange);
+    this.createBlock(x, y + 4, z - 5, 'colored', black); // 王
+
+    // 尾巴
+    this.createVoxelBox(x, y + 3, z + 3, 1, 1, 4, 'colored', orange);
+    this.createBlock(x, y + 3, z + 6, 'colored', black);
+}
+
+// 生成长颈鹿
+generateGiraffe(x, y, z) {
+    const yellow = 0xFFDD00;
+    const brown = 0x8B4513;
+
+    // 腿 (细长)
+    this.createVoxelBox(x - 1, y, z - 1, 1, 4, 1, 'colored', yellow);
+    this.createVoxelBox(x + 1, y, z - 1, 1, 4, 1, 'colored', yellow);
+    this.createVoxelBox(x - 1, y, z + 1, 1, 4, 1, 'colored', yellow);
+    this.createVoxelBox(x + 1, y, z + 1, 1, 4, 1, 'colored', yellow);
+
+    // 身体 (短)
+    this.createVoxelBox(x - 1, y + 4, z - 2, 3, 3, 4, 'colored', yellow);
+    // 斑点
+    this.createBlock(x, y + 5, z, 'colored', brown);
+
+    // 脖子 (长)
+    this.createVoxelBox(x, y + 6, z - 1, 1, 6, 1, 'colored', yellow);
+
+    // 头
+    this.createVoxelBox(x, y + 12, z - 1.5, 2, 2, 2, 'colored', yellow);
+}
+
+// 生成熊猫
+generatePanda(x, y, z) {
+    const white = 0xffffff;
+    const black = 0x111111;
+
+    // 腿
+    this.createVoxelBox(x - 1, y, z, 1, 2, 1, 'colored', black);
+    this.createVoxelBox(x + 1, y, z, 1, 2, 1, 'colored', black);
+
+    // 身体
+    this.createVoxelBox(x - 1.5, y + 2, z - 0.5, 4, 4, 3, 'colored', white);
+    // 上肢黑
+    this.createBlock(x - 1, y + 4, z + 0.5, 'colored', black);
+    this.createBlock(x + 2, y + 4, z + 0.5, 'colored', black);
+
+    // 头
+    this.createVoxelBox(x - 1, y + 6, z - 0.5, 3, 3, 3, 'colored', white);
+
+    // 耳朵眼圈
+    this.createBlock(x - 0.5, y + 7, z - 0.6, 'colored', black); // 眼
+    this.createBlock(x + 1.5, y + 7, z - 0.6, 'colored', black); // 眼
+    this.createBlock(x - 1, y + 9, z, 'colored', black); // 耳
+    this.createBlock(x + 2, y + 9, z, 'colored', black); // 耳
+}
+
+// 生成恐龙
+generateDino(x, y, z) {
+    const green = 0x228B22;
+    const red = 0xAA0000; // 背棘
+
+    // 腿
+    this.createVoxelBox(x - 1, y, z, 1, 3, 2, 'colored', green);
+    this.createVoxelBox(x + 2, y, z, 1, 3, 2, 'colored', green);
+
+    // 身体
+    this.createVoxelBox(x - 1, y + 3, z - 2, 4, 4, 6, 'colored', green);
+
+    // 尾巴
+    this.createVoxelBox(x, y + 2, z + 4, 2, 2, 4, 'colored', green);
+
+    // 头颈
+    this.createVoxelBox(x, y + 5, z - 4, 2, 3, 2, 'colored', green); // 颈
+    this.createVoxelBox(x, y + 7, z - 5, 3, 3, 4, 'colored', green); // 头
+
+    // 背棘
+    for (let k = -2; k < 4; k += 2) {
+        this.createBlock(x + 1, y + 7, z + k, 'colored', red);
+    }
+}
+
+// 辅助生成盒子的方法
+createVoxelBox(x, y, z, w, h, d, type, color) {
+    const startX = Math.round(x);
+    const startY = Math.round(y);
+    const startZ = Math.round(z);
+
+    for (let i = 0; i < w; i++) {
+        for (let j = 0; j < h; j++) {
+            for (let k = 0; k < d; k++) {
+                this.createBlock(startX + i, startY + j, startZ + k, type, color);
+            }
+        }
+    }
+}
+
+// 生成棕榈树
+generatePalmTree(x, y, z) {
+    const trunkHeight = 5 + Math.floor(Math.random() * 3);
+
+    // 树干
+    for (let i = 0; i < trunkHeight; i++) {
+        this.createBlock(x, y + i, z, 'palmWood');
+    }
+
+    // 棕榈叶（扇形展开）
+    const topY = y + trunkHeight;
+    const leafOffsets = [
+        [2, 0, 0], [-2, 0, 0], [0, 0, 2], [0, 0, -2],
+        [1, 0, 1], [-1, 0, 1], [1, 0, -1], [-1, 0, -1],
+        [1, -1, 2], [-1, -1, 2], [1, -1, -2], [-1, -1, -2],
+        [2, -1, 1], [-2, -1, 1], [2, -1, -1], [-2, -1, -1]
+    ];
+    leafOffsets.forEach(offset => {
+        this.createBlock(x + offset[0], topY + offset[1], z + offset[2], 'palmLeaves');
+    });
+}
+
+// 生成樱花树
+generateSakuraTree(x, y, z) {
+    const trunkHeight = 4 + Math.floor(Math.random() * 2);
+
+    // 深色树干
+    for (let i = 0; i < trunkHeight; i++) {
+        this.createBlock(x, y + i, z, 'sakuraWood');
+    }
+
+    // 粉色樱花树冠（更大更饱满）
+    const leavesY = y + trunkHeight;
+    for (let dx = -3; dx <= 3; dx++) {
+        for (let dy = -1; dy <= 3; dy++) {
+            for (let dz = -3; dz <= 3; dz++) {
+                const distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+                if (distance <= 3.5 && Math.random() < 0.75) {
+                    const key = `${x + dx},${leavesY + dy},${z + dz}`;
+                    if (!this.worldGrid[key]) {
+                        this.createBlock(x + dx, leavesY + dy, z + dz, 'sakuraLeaves');
+                    }
+                }
+            }
+        }
+    }
+}
+
+// 简化的柏林噪声算法
+getTerrainHeight(x, z, scale) {
+    // 使用多层正弦波模拟噪声
+    let height = 0;
+    height += Math.sin(x * 2) * 2;
+    height += Math.sin(z * 2) * 2;
+    height += Math.sin(x * 4 + z * 4) * 1;
+    height += Math.sin(x * 8 - z * 6) * 0.5;
+    height += Math.random() * 2 - 1; // 添加随机性
+
+    return Math.max(1, Math.floor(height + scale / 2));
+}
+
+// 生成树木
+generateTree(x, y, z) {
+    const trunkHeight = 4 + Math.floor(Math.random() * 2); // 4-5格高
+
+    // 生成树干
+    for (let i = 0; i < trunkHeight; i++) {
+        this.createBlock(x, y + i, z, 'wood');
+    }
+
+    // 生成树冠（简单的球形）
+    const leavesY = y + trunkHeight;
+    const leavesRadius = 2;
+
+    for (let dx = -leavesRadius; dx <= leavesRadius; dx++) {
+        for (let dy = -1; dy <= 2; dy++) {
+            for (let dz = -leavesRadius; dz <= leavesRadius; dz++) {
+                const distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+                if (distance <= leavesRadius && Math.random() < 0.8) {
+                    const leafX = x + dx;
+                    const leafY = leavesY + dy;
+                    const leafZ = z + dz;
+
+                    // 检查位置是否空闲
+                    const key = `${leafX},${leafY},${leafZ}`;
+                    if (!this.worldGrid[key]) {
+                        this.createBlock(leafX, leafY, leafZ, 'leaves');
+                    }
+                }
+            }
+        }
+    }
+}
+
+createBlock(x, y, z, type = 'grass', color = null) {
+    // 记录位置 key
+    const key = `${x},${y},${z}`;
+
+    // 1. 批量模式：用于地形初始化
+    // ----------------------------------------------------
+    if (this.batchMode) {
+        // 获取或初始化该类型的批量数据
+        if (!this.batchData.has(type)) {
+            this.batchData.set(type, {
+                matrices: [],
+                colors: [],
+                positions: []
+            });
+        }
+        const data = this.batchData.get(type);
+
+        // 存储位置信息 (不直接存矩阵以节省内存，Finalize时再计算)
+        data.positions.push({ x, y, z });
+        // 占位矩阵 (Finalize时不使用这个，而是重新计算)
+        data.matrices.push(new THREE.Matrix4());
+
+        // 处理颜色
+        let colorVal = null;
+        if (color !== null) {
+            colorVal = color;
         } else if (type === 'leaves') {
-            materials = new THREE.MeshStandardMaterial({
-                map: this.leavesTexture,
-                transparent: true,
-                opacity: 0.8,
-                roughness: 0.8,
-                metalness: 0.0
-            });
-        } else if (type === 'dirt') {
-            materials = new THREE.MeshStandardMaterial({ map: this.dirtTexture, ...stdParams });
-        } else if (type === 'bread') {
-            materials = new THREE.MeshStandardMaterial({ map: this.breadTexture, ...stdParams });
-        } else if (type === 'apple') {
-            materials = new THREE.MeshStandardMaterial({ map: this.appleTexture, roughness: 0.2, metalness: 0.1 });
-        } else if (type === 'sand') {
-            materials = new THREE.MeshStandardMaterial({ map: this.sandTexture, roughness: 1.0, metalness: 0.0 });
-        } else if (type === 'water') {
-            materials = new THREE.MeshStandardMaterial({
-                map: this.waterTexture,
-                transparent: true,
-                opacity: 0.7,
-                roughness: 0.1, // 水面光滑
-                metalness: 0.1
-            });
-        } else if (type === 'cactus') {
-            materials = new THREE.MeshStandardMaterial({ map: this.cactusTexture, ...stdParams });
-        } else if (type === 'palmWood') {
-            materials = new THREE.MeshStandardMaterial({ map: this.palmWoodTexture, ...stdParams });
-        } else if (type === 'palmLeaves') {
-            materials = new THREE.MeshStandardMaterial({
-                map: this.palmLeavesTexture,
-                transparent: true,
-                opacity: 0.9,
-                ...stdParams
-            });
-        } else if (type === 'sakuraWood') {
-            materials = new THREE.MeshStandardMaterial({ map: this.sakuraWoodTexture, ...stdParams });
-        } else if (type === 'sakuraLeaves') {
-            materials = new THREE.MeshStandardMaterial({
-                map: this.sakuraLeavesTexture,
-                transparent: true,
-                opacity: 0.85,
-                ...stdParams
-            });
-        } else if (type === 'stonePath') {
-            materials = new THREE.MeshStandardMaterial({ map: this.stonePathTexture, roughness: 0.7, metalness: 0.1 });
-        } else if (type === 'colored') {
-            // 彩色方块 (羊毛/混凝土质感)
-            materials = new THREE.MeshStandardMaterial({
-                color: color || 0xffffff,
-                roughness: 0.9,
-                metalness: 0.0
-            });
-        } else if (type === 'fire') {
-            // 火焰方块 (自发光)
-            materials = new THREE.MeshStandardMaterial({
-                color: 0xff4500,
-                emissive: 0xff4500,
-                emissiveIntensity: 3.0,
-                roughness: 1.0,
-                metalness: 0.0
-            });
-        } else if (type === 'coal_block') {
-            materials = new THREE.MeshStandardMaterial({
-                color: 0x111111,
-                roughness: 0.9,
-                metalness: 0.2
-            });
-        } else {
-            materials = new THREE.MeshLambertMaterial({ map: this.dirtTexture });
+            // 树叶颜色随机化
+            const g = Math.floor(Math.random() * 50) + 100;
+            colorVal = (0x220000 | (g << 8) | 0x22);
         }
+        data.colors.push(colorVal);
 
-        const block = new THREE.Mesh(geometry, materials);
-        block.position.set(x, y, z);
-        block.castShadow = true;
-        block.receiveShadow = true;
+        // 在逻辑网格中记录，用于碰撞检测和交互
+        // 注意：此时没有Mesh对象
+        this.worldGrid[key] = {
+            type: type,
+            x: x, y: y, z: z,
+            isInstance: true,
+            instanceId: data.matrices.length - 1 // 记录索引
+        };
 
-        // 添加方块类型信息
-        block.userData.blockType = type;
-
-        this.scene.add(block);
-        this.blocks.push(block);
-
-        // 添加到世界网格
-        const key = `${x},${y},${z}`;
-        this.worldGrid[key] = block;
-
-        return block;
+        return; // 批量模式下不返回对象
     }
+
+    // 2. 运行时模式：玩家放置或动态生成的方块
+    // ----------------------------------------------------
+    const geometry = new THREE.BoxGeometry(1, 1, 1);
+    let material;
+
+    // 特殊方块材质处理
+    if (color && type === 'colored') {
+        material = this.materials['colored'].clone();
+        material.color.set(color);
+    } else if (type === 'fire') {
+        material = this.materials['fire'];
+    } else {
+        material = this.materials[type];
+        if (!material) material = this.materials['dirt']; // Fallback
+    }
+
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.position.set(x, y, z);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+
+    // 绑定元数据
+    mesh.userData.isWorldBlock = true;
+    mesh.userData.blockType = type;
+
+    this.scene.add(mesh);
+
+    // 存入网格
+    // 运行时放置的方块直接存 Mesh
+    this.worldGrid[key] = mesh;
+
+    return mesh;
+}
 }
 
 // 初始化游戏
