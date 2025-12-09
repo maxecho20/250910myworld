@@ -1,343 +1,486 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Minecraft网页版 - 迷你3D游戏</title>
     <style>
+        /* 导入现代字体 */
+        @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap');
+
+        :root {
+            --primary-color: #10B981;
+            --primary-glow: rgba(16, 185, 129, 0.4);
+            --secondary-color: #6366F1;
+            --accent-color: #F59E0B;
+            --bg-dark: rgba(15, 23, 42, 0.85);
+            --bg-glass: rgba(255, 255, 255, 0.08);
+            --border-glass: rgba(255, 255, 255, 0.15);
+            --text-primary: #F8FAFC;
+            --text-secondary: #94A3B8;
+            --shadow-soft: 0 8px 32px rgba(0, 0, 0, 0.3);
+            --shadow-glow: 0 0 20px var(--primary-glow);
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
         body {
             margin: 0;
             padding: 0;
             overflow: hidden;
-            background-color: #000;
-            font-family: Arial, sans-serif;
+            background-color: #0F172A;
+            font-family: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
+            color: var(--text-primary);
         }
-        
+
         #gameContainer {
             width: 100vw;
             height: 100vh;
-            cursor: grab;
-            background: linear-gradient(135deg, #87CEEB 0%, #98D8E8 50%, #B0E0E6 100%);
+            cursor: crosshair;
+            background: linear-gradient(135deg, #0EA5E9 0%, #38BDF8 30%, #7DD3FC 60%, #BAE6FD 100%);
             position: relative;
         }
-        
-        #gameContainer:active {
-            cursor: grabbing;
-        }
-        
-        #gameContainer:hover {
-            background: linear-gradient(135deg, #7BC4E0 0%, #8CD4E4 50%, #A8DCE2 100%);
-        }
-        
+
+        /* 现代化UI面板 */
         #ui {
             position: absolute;
-            top: 10px;
-            left: 10px;
-            color: white;
+            top: 20px;
+            left: 20px;
             z-index: 100;
-            font-size: 14px;
+            font-size: 13px;
+            font-weight: 500;
+            background: var(--bg-dark);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            padding: 16px 20px;
+            border-radius: 16px;
+            border: 1px solid var(--border-glass);
+            box-shadow: var(--shadow-soft);
+            min-width: 180px;
         }
-        
+
+        #ui div {
+            padding: 4px 0;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        #ui span {
+            color: var(--primary-color);
+            font-weight: 600;
+        }
+
+        /* 生存统计面板 */
         #gameStats {
             position: absolute;
-            top: 10px;
-            right: 10px;
+            top: 20px;
+            right: 20px;
             z-index: 100;
-            color: white;
+            background: var(--bg-dark);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            padding: 16px 20px;
+            border-radius: 16px;
+            border: 1px solid var(--border-glass);
+            box-shadow: var(--shadow-soft);
         }
-        
+
         .stat-bar {
             width: 200px;
-            height: 20px;
-            background: rgba(0, 0, 0, 0.5);
-            border: 2px solid #333;
-            margin: 5px 0;
+            height: 24px;
+            background: rgba(0, 0, 0, 0.4);
+            border: none;
+            border-radius: 12px;
+            margin: 8px 0;
             position: relative;
+            overflow: hidden;
         }
-        
+
         .stat-fill {
             height: 100%;
-            transition: width 0.3s ease;
+            border-radius: 12px;
+            transition: width 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+            position: relative;
         }
-        
+
+        .stat-fill::after {
+            content: '';
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: 50%;
+            background: linear-gradient(180deg, rgba(255, 255, 255, 0.3) 0%, transparent 100%);
+            border-radius: 12px 12px 0 0;
+        }
+
         .health-fill {
-            background: linear-gradient(90deg, #ff4444, #ff6666);
+            background: linear-gradient(90deg, #EF4444, #F87171, #FCA5A5);
+            box-shadow: 0 0 20px rgba(239, 68, 68, 0.5);
         }
-        
+
         .hunger-fill {
-            background: linear-gradient(90deg, #ff8800, #ffaa00);
+            background: linear-gradient(90deg, #F59E0B, #FBBF24, #FCD34D);
+            box-shadow: 0 0 20px rgba(245, 158, 11, 0.5);
         }
-        
+
         .stat-text {
             position: absolute;
             top: 50%;
-            left: 10px;
+            left: 12px;
             transform: translateY(-50%);
             color: white;
-            font-weight: bold;
-            text-shadow: 1px 1px 2px rgba(0,0,0,0.8);
+            font-weight: 600;
+            font-size: 12px;
+            text-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+            letter-spacing: 0.5px;
         }
-        
+
+        /* 现代化方块选择器 */
         #blockSelector {
             position: absolute;
-            bottom: 20px;
+            bottom: 30px;
             left: 50%;
             transform: translateX(-50%);
             display: flex;
-            gap: 10px;
+            gap: 12px;
             z-index: 100;
-            background: rgba(0, 0, 0, 0.7);
-            padding: 10px;
-            border-radius: 10px;
+            background: var(--bg-dark);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            padding: 14px 20px;
+            border-radius: 20px;
+            border: 1px solid var(--border-glass);
+            box-shadow: var(--shadow-soft);
         }
-        
+
         .block-item {
-            width: 50px;
-            height: 50px;
-            border: 2px solid #666;
-            border-radius: 5px;
+            width: 56px;
+            height: 56px;
+            border: 2px solid rgba(255, 255, 255, 0.2);
+            border-radius: 12px;
             cursor: pointer;
             position: relative;
-            transition: all 0.2s;
+            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            overflow: hidden;
+            background: rgba(0, 0, 0, 0.3);
         }
-        
+
+        .block-item::before {
+            content: '';
+            position: absolute;
+            inset: 0;
+            background: linear-gradient(135deg, rgba(255, 255, 255, 0.1) 0%, transparent 50%);
+            pointer-events: none;
+        }
+
         .block-item:hover {
-            border-color: #fff;
-            transform: scale(1.1);
+            border-color: rgba(255, 255, 255, 0.6);
+            transform: translateY(-4px) scale(1.05);
+            box-shadow: 0 8px 25px rgba(0, 0, 0, 0.3);
         }
-        
+
         .block-item.selected {
-            border-color: #4CAF50;
-            box-shadow: 0 0 10px #4CAF50;
+            border-color: var(--primary-color);
+            box-shadow: var(--shadow-glow), 0 0 30px var(--primary-glow);
+            transform: translateY(-4px);
         }
-        
+
         .block-item canvas {
             width: 100%;
             height: 100%;
-            border-radius: 3px;
+            border-radius: 10px;
         }
-        
+
         .block-number {
             position: absolute;
-            top: -5px;
-            right: -5px;
-            background: #333;
+            top: -8px;
+            right: -8px;
+            background: linear-gradient(135deg, var(--secondary-color), #818CF8);
             color: white;
             border-radius: 50%;
-            width: 20px;
-            height: 20px;
+            width: 22px;
+            height: 22px;
             display: flex;
             align-items: center;
             justify-content: center;
-            font-size: 12px;
+            font-size: 11px;
+            font-weight: 700;
+            box-shadow: 0 2px 8px rgba(99, 102, 241, 0.4);
         }
-        
+
+        /* 现代化准星 */
         #crosshair {
             position: absolute;
             top: 50%;
             left: 50%;
             transform: translate(-50%, -50%);
-            width: 20px;
-            height: 20px;
+            width: 24px;
+            height: 24px;
             pointer-events: none;
             z-index: 150;
         }
-        
+
         #crosshair::before,
         #crosshair::after {
             content: '';
             position: absolute;
-            background: rgba(255, 255, 255, 0.8);
+            background: white;
+            border-radius: 1px;
+            box-shadow: 0 0 4px rgba(0, 0, 0, 0.5), 0 0 8px rgba(16, 185, 129, 0.3);
         }
-        
+
         #crosshair::before {
             top: 50%;
-            left: 0;
-            right: 0;
+            left: 2px;
+            right: 2px;
             height: 2px;
             transform: translateY(-50%);
         }
-        
+
         #crosshair::after {
             left: 50%;
-            top: 0;
-            bottom: 0;
+            top: 2px;
+            bottom: 2px;
             width: 2px;
             transform: translateX(-50%);
         }
-        
+
+        /* 现代化开始界面 */
         #instructions {
             position: absolute;
             top: 50%;
             left: 50%;
             transform: translate(-50%, -50%);
-            color: white;
             text-align: center;
             z-index: 200;
-            background: rgba(0, 0, 0, 0.8);
-            padding: 30px;
-            border-radius: 15px;
+            background: var(--bg-dark);
+            backdrop-filter: blur(30px);
+            -webkit-backdrop-filter: blur(30px);
+            padding: 40px 50px;
+            border-radius: 24px;
             display: block;
             cursor: pointer;
-            border: 3px solid #4CAF50;
-            max-width: 600px;
+            border: 1px solid var(--border-glass);
+            box-shadow: var(--shadow-soft), 0 0 60px rgba(16, 185, 129, 0.1);
+            max-width: 520px;
+            transition: all 0.4s cubic-bezier(0.4, 0, 0.2, 1);
         }
-        
+
         #instructions:hover {
-            background: rgba(0, 0, 0, 0.9);
-            border-color: #66BB6A;
             transform: translate(-50%, -50%) scale(1.02);
+            border-color: var(--primary-color);
+            box-shadow: var(--shadow-glow), var(--shadow-soft);
         }
-        
+
         #instructions.hidden {
             display: none;
         }
-        
+
+        /* 现代化暂停菜单 */
         #pauseMenu {
             position: absolute;
             top: 50%;
             left: 50%;
             transform: translate(-50%, -50%);
-            background: rgba(0, 0, 0, 0.9);
-            color: white;
-            padding: 30px;
-            border-radius: 10px;
+            background: var(--bg-dark);
+            backdrop-filter: blur(30px);
+            -webkit-backdrop-filter: blur(30px);
+            padding: 40px;
+            border-radius: 24px;
             text-align: center;
             z-index: 300;
             display: none;
+            border: 1px solid var(--border-glass);
+            box-shadow: var(--shadow-soft);
         }
-        
+
         #pauseMenu.visible {
             display: block;
+            animation: fadeIn 0.3s ease;
         }
-        
+
+        @keyframes fadeIn {
+            from {
+                opacity: 0;
+                transform: translate(-50%, -50%) scale(0.95);
+            }
+
+            to {
+                opacity: 1;
+                transform: translate(-50%, -50%) scale(1);
+            }
+        }
+
         .menu-button {
             display: block;
-            width: 200px;
-            padding: 10px;
-            margin: 10px auto;
-            background: #333;
-            color: white;
-            border: none;
-            border-radius: 5px;
+            width: 220px;
+            padding: 14px 24px;
+            margin: 12px auto;
+            background: linear-gradient(135deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.05));
+            color: var(--text-primary);
+            border: 1px solid var(--border-glass);
+            border-radius: 12px;
             cursor: pointer;
-            font-size: 16px;
+            font-size: 15px;
+            font-weight: 500;
+            font-family: inherit;
+            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
         }
-        
+
         .menu-button:hover {
-            background: #555;
+            background: linear-gradient(135deg, var(--primary-color), #059669);
+            border-color: var(--primary-color);
+            transform: translateY(-2px);
+            box-shadow: var(--shadow-glow);
         }
-        
-        /* 合成界面样式 */
+
+        /* 现代化合成界面 */
         #craftingMenu {
             position: absolute;
             top: 50%;
             left: 50%;
             transform: translate(-50%, -50%);
-            background: rgba(139, 69, 19, 0.9);
+            background: linear-gradient(135deg, rgba(139, 69, 19, 0.9), rgba(101, 67, 33, 0.95));
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
             color: white;
-            padding: 20px;
-            border-radius: 10px;
+            padding: 30px;
+            border-radius: 20px;
             z-index: 250;
             display: none;
-            border: 3px solid #654321;
+            border: 2px solid rgba(255, 193, 7, 0.3);
+            box-shadow: var(--shadow-soft), inset 0 1px 0 rgba(255, 255, 255, 0.1);
         }
-        
+
         #craftingMenu.visible {
             display: block;
+            animation: fadeIn 0.3s ease;
         }
-        
+
         .crafting-grid {
             display: grid;
-            grid-template-columns: repeat(3, 60px);
-            gap: 5px;
-            margin: 10px;
+            grid-template-columns: repeat(3, 64px);
+            gap: 8px;
+            margin: 16px;
         }
-        
+
         .inventory-grid {
             display: grid;
-            grid-template-columns: repeat(9, 50px);
-            gap: 3px;
-            margin: 10px 0;
+            grid-template-columns: repeat(9, 52px);
+            gap: 6px;
+            margin: 16px 0;
         }
-        
+
         .item-slot {
-            width: 50px;
-            height: 50px;
-            background: rgba(0, 0, 0, 0.5);
-            border: 2px solid #666;
-            border-radius: 5px;
+            width: 52px;
+            height: 52px;
+            background: rgba(0, 0, 0, 0.4);
+            border: 2px solid rgba(255, 255, 255, 0.15);
+            border-radius: 10px;
             cursor: pointer;
             position: relative;
             display: flex;
             align-items: center;
             justify-content: center;
+            transition: all 0.2s ease;
         }
-        
+
         .crafting-slot {
-            width: 60px;
-            height: 60px;
+            width: 64px;
+            height: 64px;
         }
-        
+
         .result-slot {
-            width: 60px;
-            height: 60px;
-            background: rgba(0, 100, 0, 0.3);
-            border-color: #0a0;
+            width: 64px;
+            height: 64px;
+            background: rgba(16, 185, 129, 0.2);
+            border-color: var(--primary-color);
         }
-        
+
         .item-slot:hover {
-            border-color: #fff;
+            border-color: rgba(255, 255, 255, 0.5);
             background: rgba(255, 255, 255, 0.1);
+            transform: scale(1.05);
         }
-        
+
         .item-slot.occupied {
-            border-color: #ffd700;
+            border-color: var(--accent-color);
+            box-shadow: 0 0 12px rgba(245, 158, 11, 0.3);
         }
-        
+
         .item-icon {
-            width: 32px;
-            height: 32px;
+            width: 36px;
+            height: 36px;
             pointer-events: none;
+            filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.3));
         }
-        
+
         .item-count {
             position: absolute;
-            bottom: 2px;
-            right: 4px;
-            font-size: 10px;
+            bottom: 4px;
+            right: 6px;
+            font-size: 11px;
+            font-weight: 700;
             color: white;
-            text-shadow: 1px 1px 1px black;
+            text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
             pointer-events: none;
         }
-        
+
         .drag-item {
             position: absolute;
             pointer-events: none;
             z-index: 1000;
-            width: 32px;
-            height: 32px;
+            width: 36px;
+            height: 36px;
+            filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.4));
         }
-        
+
         .controls {
-            margin-top: 10px;
-            font-size: 12px;
+            margin-top: 16px;
+            font-size: 13px;
+            line-height: 1.8;
+        }
+
+        .controls p {
+            margin: 6px 0;
+            color: var(--text-secondary);
+        }
+
+        .controls strong {
+            color: var(--primary-color);
+        }
+
+        /* 标题样式 */
+        h1,
+        h2,
+        h3,
+        h4 {
+            font-weight: 600;
+            letter-spacing: -0.02em;
         }
     </style>
 </head>
+
 <body>
     <div id="gameContainer"></div>
-    
+
     <!-- 准星 -->
     <div id="crosshair"></div>
-    
+
     <div id="ui">
         <div>FPS: <span id="fps">0</span></div>
         <div>位置: <span id="position">0, 0, 0</span></div>
         <div>方块: <span id="currentBlock">草地</span></div>
         <div>时间: <span id="timeDisplay">06:00</span></div>
+        <div>场景: <span id="biomeDisplay">🌲 森林</span></div>
+        <div style="margin-top: 5px; font-size: 12px; color: #aaa;">按 B 切换场景 | Shift 冲刺</div>
     </div>
-    
+
     <!-- 生存统计 -->
     <div id="gameStats">
         <div class="stat-bar">
@@ -349,7 +492,7 @@
             <div class="stat-text">🍖 <span id="hungerText">100/100</span></div>
         </div>
     </div>
-    
+
     <!-- 方块选择器 -->
     <div id="blockSelector">
         <div class="block-item selected" data-block="grass">
@@ -377,7 +520,7 @@
             <div class="block-number">6</div>
         </div>
     </div>
-    
+
     <!-- 暂停菜单 -->
     <div id="pauseMenu">
         <h2>游戏暂停</h2>
@@ -385,7 +528,7 @@
         <button class="menu-button" onclick="game.restartGame()">重新开始</button>
         <button class="menu-button" onclick="game.toggleFullscreen()">全屏模式</button>
     </div>
-    
+
     <!-- 合成界面 -->
     <div id="craftingMenu">
         <h3>合成台</h3>
@@ -416,15 +559,60 @@
         </div>
         <button class="menu-button" onclick="game.closeCraftingMenu()">关闭</button>
     </div>
-    
+
     <!-- 世界管理界面 -->
-    <div id="worldMenu" style="display: none; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: rgba(0,0,0,0.9); color: white; padding: 20px; border-radius: 10px; z-index: 280;">
+    <div id="worldMenu"
+        style="display: none; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: rgba(0,0,0,0.9); color: white; padding: 20px; border-radius: 10px; z-index: 280;">
         <h3>世界管理</h3>
         <div id="saveSlots"></div>
         <button class="menu-button" onclick="game.createNewWorld()">创建新世界</button>
         <button class="menu-button" onclick="game.closeWorldMenu()">关闭</button>
     </div>
-    
+
+    <!-- 场景选择菜单 -->
+    <div id="biomeMenu"
+        style="display: none; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: linear-gradient(135deg, rgba(0,0,0,0.95), rgba(30,30,50,0.95)); color: white; padding: 30px; border-radius: 15px; z-index: 290; min-width: 400px; box-shadow: 0 0 30px rgba(0,0,0,0.5); border: 2px solid rgba(255,255,255,0.1);">
+        <h2 style="text-align: center; margin-bottom: 25px; font-size: 24px; color: #FFD700;">🌍 选择场景</h2>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px;">
+            <button class="biome-btn" data-biome="forest" onclick="game.switchBiome('forest')"
+                style="padding: 20px; border: none; border-radius: 12px; cursor: pointer; font-size: 16px; background: linear-gradient(135deg, #228B22, #006400); color: white; transition: all 0.3s; display: flex; flex-direction: column; align-items: center; gap: 8px;">
+                <span style="font-size: 36px;">🌲</span>
+                <span style="font-weight: bold;">森林</span>
+                <span style="font-size: 12px; opacity: 0.8;">绿色草地与大树</span>
+            </button>
+            <button class="biome-btn" data-biome="desert" onclick="game.switchBiome('desert')"
+                style="padding: 20px; border: none; border-radius: 12px; cursor: pointer; font-size: 16px; background: linear-gradient(135deg, #F4A460, #D2691E); color: white; transition: all 0.3s; display: flex; flex-direction: column; align-items: center; gap: 8px;">
+                <span style="font-size: 36px;">🏜️</span>
+                <span style="font-weight: bold;">沙漠</span>
+                <span style="font-size: 12px; opacity: 0.8;">沙丘与仙人掌</span>
+            </button>
+            <button class="biome-btn" data-biome="beach" onclick="game.switchBiome('beach')"
+                style="padding: 20px; border: none; border-radius: 12px; cursor: pointer; font-size: 16px; background: linear-gradient(135deg, #00CED1, #20B2AA); color: white; transition: all 0.3s; display: flex; flex-direction: column; align-items: center; gap: 8px;">
+                <span style="font-size: 36px;">🏖️</span>
+                <span style="font-weight: bold;">沙滩</span>
+                <span style="font-size: 12px; opacity: 0.8;">海边与棕榈树</span>
+            </button>
+            <button class="biome-btn" data-biome="sakura" onclick="game.switchBiome('sakura')"
+                style="padding: 20px; border: none; border-radius: 12px; cursor: pointer; font-size: 16px; background: linear-gradient(135deg, #FFB7C5, #FF69B4); color: white; transition: all 0.3s; display: flex; flex-direction: column; align-items: center; gap: 8px;">
+                <span style="font-size: 36px;">🌸</span>
+                <span style="font-weight: bold;">樱花街道</span>
+                <span style="font-size: 12px; opacity: 0.8;">粉色樱花大道</span>
+            </button>
+        </div>
+        <button class="menu-button" onclick="game.closeBiomeMenu()"
+            style="margin-top: 20px; width: 100%; background: #555;">关闭</button>
+    </div>
+    <style>
+        .biome-btn:hover {
+            transform: scale(1.05);
+            box-shadow: 0 5px 20px rgba(0, 0, 0, 0.3);
+        }
+
+        .biome-btn.active {
+            box-shadow: 0 0 0 3px #FFD700, 0 5px 20px rgba(255, 215, 0, 0.4);
+        }
+    </style>
+
     <div id="instructions">
         <h1 style="color: #4CAF50; margin-bottom: 20px; font-size: 28px;">🎮 我的世界网页版 🎮</h1>
         <div style="background: rgba(76, 175, 80, 0.2); padding: 15px; border-radius: 10px; margin: 20px 0;">
@@ -436,6 +624,7 @@
             <p>• WASD - 移动</p>
             <p>• 鼠标 - 视角控制</p>
             <p>• 空格 - 跳跃</p>
+            <p>• <span style="color: #FFD700;">Shift - 冲刺（速度翻倍）</span></p>
             <p><strong>🧋 方块操作:</strong></p>
             <p>• 左键 - 破坏方块</p>
             <p>• 右键 - 放置方块</p>
@@ -443,6 +632,7 @@
             <p><strong>⚙️ 高级功能:</strong></p>
             <p>• Q - 切换到第三人称视角（看到人偶）</p>
             <p>• E - 切换到第一人称视角（从眼睛看世界）</p>
+            <p>• <span style="color: #FF69B4;">B - 场景切换（森林/沙漠/沙滩/樱花）</span></p>
             <p>• C - 合成界面</p>
             <p>• V - 世界管理</p>
             <p>• F - 食物模式</p>
@@ -455,11 +645,15 @@
             <div id="networkStatus" style="margin-top: 10px; padding: 5px; border-radius: 5px; display: none;">
                 <p id="networkMessage" style="margin: 0; font-size: 12px;"></p>
             </div>
-            <button onclick="testGameStart()" style="margin-top: 10px; padding: 10px 20px; background: #4CAF50; color: white; border: none; border-radius: 5px; cursor: pointer; font-size: 14px;">🔍 测试游戏启动</button>
-            <button onclick="forceStartOffline()" style="margin-top: 10px; margin-left: 10px; padding: 10px 20px; background: #FF9800; color: white; border: none; border-radius: 5px; cursor: pointer; font-size: 14px;">📴 离线模式</button>
+            <button onclick="testGameStart()"
+                style="margin-top: 10px; padding: 10px 20px; background: #4CAF50; color: white; border: none; border-radius: 5px; cursor: pointer; font-size: 14px;">🔍
+                测试游戏启动</button>
+            <button onclick="forceStartOffline()"
+                style="margin-top: 10px; margin-left: 10px; padding: 10px 20px; background: #FF9800; color: white; border: none; border-radius: 5px; cursor: pointer; font-size: 14px;">📴
+                离线模式</button>
         </div>
     </div>
-    
+
     <!-- Three.js 库 - 多重备用源 -->
     <script>
         // Three.js 库备用加载方案
@@ -469,9 +663,9 @@
             'https://cdn.jsdelivr.net/npm/three@0.150.0/build/three.min.js',
             'https://threejs.org/build/three.min.js'
         ];
-        
+
         let currentSourceIndex = 0;
-        
+
         function loadThreeJS() {
             if (currentSourceIndex >= threejsSources.length) {
                 console.error('❌ 所有Three.js CDN源均加载失败');
@@ -480,68 +674,68 @@
                 loadLocalThreeJS();
                 return;
             }
-            
+
             const script = document.createElement('script');
             script.src = threejsSources[currentSourceIndex];
-            
-            script.onload = function() {
+
+            script.onload = function () {
                 console.log(`✅ Three.js 成功从源 ${currentSourceIndex + 1} 加载`);
             };
-            
-            script.onerror = function() {
+
+            script.onerror = function () {
                 console.warn(`⚠️ 源 ${currentSourceIndex + 1} 加载失败，尝试下一个...`);
                 currentSourceIndex++;
                 loadThreeJS();
             };
-            
+
             document.head.appendChild(script);
         }
-        
+
         function loadLocalThreeJS() {
             // 先尝试加载本地文件
             console.log('💾 尝试加载本地Three.js文件...');
             const localScript = document.createElement('script');
             localScript.src = './three.min.js';
-            
-            localScript.onload = function() {
+
+            localScript.onload = function () {
                 console.log('✅ 本地Three.js文件加载成功');
             };
-            
-            localScript.onerror = function() {
+
+            localScript.onerror = function () {
                 console.warn('⚠️ 本地Three.js文件也加载失败，使用兼容层');
                 createThreeJSFallback();
             };
-            
+
             document.head.appendChild(localScript);
         }
-        
+
         function createThreeJSFallback() {
             // 创建一个简化的Three.js模拟对象，防止游戏完全崩溃
             console.log('🔄 正在创建Three.js兼容层...');
             window.THREE = {
-                Scene: function() { return {}; },
-                PerspectiveCamera: function() { return {}; },
-                WebGLRenderer: function() { return { domElement: document.createElement('canvas') }; },
-                BoxGeometry: function() { return {}; },
-                MeshBasicMaterial: function() { return {}; },
-                Mesh: function() { return {}; },
-                Vector3: function(x, y, z) { 
-                    return { x: x||0, y: y||0, z: z||0, clone: () => new THREE.Vector3(x, y, z) }; 
+                Scene: function () { return {}; },
+                PerspectiveCamera: function () { return {}; },
+                WebGLRenderer: function () { return { domElement: document.createElement('canvas') }; },
+                BoxGeometry: function () { return {}; },
+                MeshBasicMaterial: function () { return {}; },
+                Mesh: function () { return {}; },
+                Vector3: function (x, y, z) {
+                    return { x: x || 0, y: y || 0, z: z || 0, clone: () => new THREE.Vector3(x, y, z) };
                 },
-                Raycaster: function() { return {}; },
-                Vector2: function() { return {}; },
+                Raycaster: function () { return {}; },
+                Vector2: function () { return {}; },
                 // 添加更多必要的Three.js对象...
                 REVISION: 'Fallback'
             };
             console.log('⚠️ 使用Three.js兼容层，功能可能受限');
         }
-        
+
         // 开始加载
         loadThreeJS();
     </script>
     <script>
         // 检查Three.js是否成功加载
-        window.addEventListener('load', function() {
+        window.addEventListener('load', function () {
             if (typeof THREE === 'undefined') {
                 console.error('❌ Three.js 未加载成功');
                 alert('Three.js 库未加载成功，游戏无法启动');
@@ -549,38 +743,38 @@
                 console.log('✅ Three.js 加载成功');
             }
         });
-        
+
         // 测试游戏启动函数
         function testGameStart() {
             console.log('🧪 测试游戏启动...');
-            
+
             // 检查Three.js是否加载
             if (typeof THREE === 'undefined') {
                 console.error('❌ Three.js未加载');
                 alert('Three.js库未加载成功。请检查网络连接或刷新页面重试。');
                 return;
             }
-            
+
             console.log('✅ Three.js已加载，版本:', THREE.REVISION);
-            
+
             if (typeof game === 'undefined' || !game) {
                 console.error('❌ 游戏对象不存在');
                 alert('游戏未初始化，请稍后再试或刷新页面');
                 return;
             }
-            
+
             console.log('✅ 游戏对象存在');
-            
+
             // 检查游戏状态
             const gameContainer = document.getElementById('gameContainer');
             if (!gameContainer) {
                 console.error('❌ 游戏容器不存在');
                 return;
             }
-            
+
             // 直接触发点击事件
             gameContainer.click();
-            
+
             setTimeout(() => {
                 if (game.isPointerLocked) {
                     console.log('✅ 游戏成功启动！');
@@ -591,7 +785,7 @@
                 }
             }, 1000);
         }
-        
+
         // 检查网络状态
         function checkNetworkStatus() {
             if (!navigator.onLine) {
@@ -600,12 +794,12 @@
             }
             return true;
         }
-        
+
         // 显示网络状态
         function showNetworkStatus(isOnline, message) {
             const statusDiv = document.getElementById('networkStatus');
             const messageP = document.getElementById('networkMessage');
-            
+
             if (statusDiv && messageP) {
                 statusDiv.style.display = 'block';
                 statusDiv.style.backgroundColor = isOnline ? 'rgba(76, 175, 80, 0.3)' : 'rgba(244, 67, 54, 0.3)';
@@ -613,18 +807,18 @@
                 messageP.style.color = isOnline ? '#4CAF50' : '#F44336';
             }
         }
-        
+
         // 强制离线模式
         function forceStartOffline() {
             console.log('📴 启动离线模式...');
-            
+
             // 创建简化的Three.js对象
             if (typeof THREE === 'undefined') {
                 createBasicThreeJS();
             }
-            
+
             showNetworkStatus(false, '离线模式已启用 - 使用基本功能');
-            
+
             // 延迟初始化游戏
             setTimeout(() => {
                 if (typeof initializeGame === 'function') {
@@ -634,11 +828,11 @@
                 }
             }, 1000);
         }
-        
+
         // 创建基本的Three.js对象
         function createBasicThreeJS() {
             console.log('🔨 创建基本的Three.js对象...');
-            
+
             window.THREE = {
                 REVISION: '150-offline',
                 Scene: class {
@@ -647,7 +841,7 @@
                         this.fog = null;
                     }
                     add(object) { this.children.push(object); }
-                    remove(object) { 
+                    remove(object) {
                         const index = this.children.indexOf(object);
                         if (index > -1) this.children.splice(index, 1);
                     }
@@ -661,7 +855,7 @@
                         this.position = new THREE.Vector3();
                         this.rotation = new THREE.Euler();
                     }
-                    updateProjectionMatrix() {}
+                    updateProjectionMatrix() { }
                 },
                 WebGLRenderer: class {
                     constructor(options = {}) {
@@ -669,20 +863,20 @@
                         this.domElement.width = window.innerWidth;
                         this.domElement.height = window.innerHeight;
                         this.domElement.style.background = 'linear-gradient(135deg, #87CEEB 0%, #98D8E8 50%, #B0E0E6 100%)';
-                        
+
                         // 添加提示文字
                         const ctx = this.domElement.getContext('2d');
                         ctx.fillStyle = 'white';
                         ctx.font = '24px Arial';
                         ctx.textAlign = 'center';
-                        ctx.fillText('离线模式 - 3D功能不可用', this.domElement.width/2, this.domElement.height/2);
+                        ctx.fillText('离线模式 - 3D功能不可用', this.domElement.width / 2, this.domElement.height / 2);
                         ctx.font = '16px Arial';
-                        ctx.fillText('请检查网络连接后刷新页面', this.domElement.width/2, this.domElement.height/2 + 40);
+                        ctx.fillText('请检查网络连接后刷新页面', this.domElement.width / 2, this.domElement.height / 2 + 40);
                     }
-                    setSize(width, height) {}
-                    render(scene, camera) {}
-                    setPixelRatio(ratio) {}
-                    setClearColor(color) {}
+                    setSize(width, height) { }
+                    render(scene, camera) { }
+                    setPixelRatio(ratio) { }
+                    setClearColor(color) { }
                 },
                 Vector3: class {
                     constructor(x = 0, y = 0, z = 0) {
@@ -693,7 +887,7 @@
                     clone() { return new THREE.Vector3(this.x, this.y, this.z); }
                     add(v) { this.x += v.x; this.y += v.y; this.z += v.z; return this; }
                     multiplyScalar(scalar) { this.x *= scalar; this.y *= scalar; this.z *= scalar; return this; }
-                    distanceTo(v) { return Math.sqrt((this.x-v.x)**2 + (this.y-v.y)**2 + (this.z-v.z)**2); }
+                    distanceTo(v) { return Math.sqrt((this.x - v.x) ** 2 + (this.y - v.y) ** 2 + (this.z - v.z) ** 2); }
                 },
                 Euler: class {
                     constructor(x = 0, y = 0, z = 0) {
@@ -701,9 +895,9 @@
                     }
                 },
                 // 添加其他必要的类...
-                BoxGeometry: class { constructor() {} },
-                MeshLambertMaterial: class { constructor() {} },
-                Mesh: class { 
+                BoxGeometry: class { constructor() { } },
+                MeshLambertMaterial: class { constructor() { } },
+                Mesh: class {
                     constructor(geometry, material) {
                         this.geometry = geometry;
                         this.material = material;
@@ -711,35 +905,35 @@
                         this.userData = {};
                     }
                 },
-                Raycaster: class { constructor() {} },
-                Vector2: class { constructor() {} },
-                AmbientLight: class { constructor() {} },
-                DirectionalLight: class { constructor() {} },
-                Fog: class { constructor() {} }
+                Raycaster: class { constructor() { } },
+                Vector2: class { constructor() { } },
+                AmbientLight: class { constructor() { } },
+                DirectionalLight: class { constructor() { } },
+                Fog: class { constructor() { } }
             };
-            
+
             console.log('✅ 基本的Three.js对象创建完成');
         }
-        
+
         // 全局错误处理
-        window.onerror = function(message, source, lineno, colno, error) {
+        window.onerror = function (message, source, lineno, colno, error) {
             console.error('🚨 全局错误:', message, '文件:', source, '行:', lineno);
             return false;
         };
-        
+
         // 监听网络状态变化
-        window.addEventListener('online', function() {
+        window.addEventListener('online', function () {
             console.log('✅ 网络已连接');
             showNetworkStatus(true, '网络已连接 - 可以使用完整功能');
         });
-        
-        window.addEventListener('offline', function() {
+
+        window.addEventListener('offline', function () {
             console.warn('⚠️ 网络已断开');
             showNetworkStatus(false, '网络已断开 - 请使用离线模式');
         });
-        
+
         // 初始检查网络状态
-        window.addEventListener('load', function() {
+        window.addEventListener('load', function () {
             setTimeout(() => {
                 if (checkNetworkStatus()) {
                     showNetworkStatus(true, '网络连接正常');
@@ -750,8 +944,9 @@
         });
     </script>
     <!-- 游戏主文件 -->
-    <script src="game.js"></script>
+    <script src="game.js?v=2.0"></script>
     <!-- 自动化测试 -->
     <script src="test.js"></script>
 </body>
+
 </html>
